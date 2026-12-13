@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.MediaStore;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
@@ -24,7 +26,7 @@ import java.util.List;
 /**
  * Plugin Capacitor nativo para:
  * 1. Receber imagens compartilhadas da Galeria/Google Fotos/WhatsApp via "Compartilhar -> Nexo Finanças"
- * 2. Abrir o seletor nativo da Galeria Android (sem forçar câmera)
+ * 2. Abrir o Photo Picker / Galeria nativo do Android (sem nunca forçar a câmera)
  */
 @CapacitorPlugin(name = "ShareIntent")
 public class ShareIntentPlugin extends Plugin {
@@ -45,6 +47,7 @@ public class ShareIntentPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
+    @SuppressWarnings("deprecation")
     public static void handleIncomingIntent(Context context, Intent intent) {
         if (intent == null || context == null) return;
         String action = intent.getAction();
@@ -53,10 +56,14 @@ public class ShareIntentPlugin extends Plugin {
 
         List<Uri> uris = new ArrayList<>();
         if (Intent.ACTION_SEND.equals(action)) {
-            Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            Uri uri = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class)
+                : intent.getParcelableExtra(Intent.EXTRA_STREAM);
             if (uri != null) uris.add(uri);
         } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            ArrayList<Uri> list = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class)
+                : intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (list != null) uris.addAll(list);
         }
 
@@ -88,10 +95,30 @@ public class ShareIntentPlugin extends Plugin {
 
     @PluginMethod
     public void pickFromGallery(PluginCall call) {
-        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-        intent.setType("image/*");
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(call, Intent.createChooser(intent, "Escolher foto da Galeria"), "onGalleryPicked");
+        Intent intent;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Android 13/14/15/16 oficial Photo Picker (abre direto a Galeria sem abrir câmera)
+            intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            intent.setType("image/*");
+        } else {
+            // Android 12 e anteriores: abre direto o app Galeria
+            intent = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            intent.setType("image/*");
+        }
+
+        try {
+            startActivityForResult(call, intent, "onGalleryPicked");
+        } catch (Exception firstErr) {
+            // Fallback seguro para seletor de documentos de imagem
+            try {
+                Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("image/*");
+                startActivityForResult(call, fallback, "onGalleryPicked");
+            } catch (Exception e) {
+                call.reject("Não foi possível abrir a galeria: " + e.getMessage());
+            }
+        }
     }
 
     @ActivityCallback
@@ -105,14 +132,17 @@ public class ShareIntentPlugin extends Plugin {
         }
 
         Uri uri = result.getData().getData();
+        if (uri == null && result.getData().getClipData() != null && result.getData().getClipData().getItemCount() > 0) {
+            uri = result.getData().getClipData().getItemAt(0).getUri();
+        }
         if (uri == null) {
-            call.reject("Nenhuma imagem selecionada.");
+            call.reject("Nenhuma imagem retornada pela galeria.");
             return;
         }
 
         JSObject encoded = encodeUriToJsObject(getContext(), uri);
         if (encoded == null) {
-            call.reject("Não foi possível ler a imagem selecionada da galeria.");
+            call.reject("Não foi possível decodificar a imagem selecionada da galeria.");
             return;
         }
         call.resolve(encoded);
@@ -120,7 +150,6 @@ public class ShareIntentPlugin extends Plugin {
 
     private static JSObject encodeUriToJsObject(Context context, Uri uri) {
         try {
-            // 1. Ler dimensões primeiro para evitar OutOfMemory em fotos 12MP/50MP
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
             try (InputStream is = context.getContentResolver().openInputStream(uri)) {
@@ -132,7 +161,7 @@ public class ShareIntentPlugin extends Plugin {
             int sampleSize = 1;
             int w = bounds.outWidth;
             int h = bounds.outHeight;
-            while (w / sampleSize > maxDim || h / sampleSize > maxDim) {
+            while (w > 0 && h > 0 && (w / sampleSize > maxDim || h / sampleSize > maxDim)) {
                 sampleSize *= 2;
             }
 

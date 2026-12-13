@@ -1,10 +1,13 @@
 package com.nexofinancas.app;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
+import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -14,11 +17,16 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
+    private static final String PREFS_APP = "nexo_app_meta";
+    private static final String KEY_LAST_VERSION = "last_version_code";
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NotificationCapturePlugin.class);
         registerPlugin(ShareIntentPlugin.class);
         super.onCreate(savedInstanceState);
+
+        clearWebViewCacheOnUpgrade();
 
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
@@ -43,8 +51,24 @@ public class MainActivity extends BridgeActivity {
             ViewCompat.requestApplyInsets(contentView);
         }
 
-        // Processa imagem compartilhada da Galeria quando o app é aberto via Compartilhar
         ShareIntentPlugin.handleIncomingIntent(this, getIntent());
+    }
+
+    private void clearWebViewCacheOnUpgrade() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long currentCode = pi.getLongVersionCode();
+            SharedPreferences prefs = getSharedPreferences(PREFS_APP, MODE_PRIVATE);
+            long lastCode = prefs.getLong(KEY_LAST_VERSION, -1L);
+            if (lastCode != currentCode) {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView != null) {
+                    webView.clearCache(true);
+                }
+                prefs.edit().putLong(KEY_LAST_VERSION, currentCode).apply();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override

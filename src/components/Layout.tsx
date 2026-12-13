@@ -66,7 +66,7 @@ export function Layout({
           </div>
           <div>
             <div className="brand-title">Nexo Finanças</div>
-            <div className="brand-subtitle">Multi-moeda · Local-first</div>
+            <div className="brand-subtitle">Multi-moeda · v1.2.1</div>
           </div>
         </div>
 
@@ -173,7 +173,7 @@ export function Layout({
               Nexo Finanças
             </div>
             <div className="brand-subtitle">
-              {geminiConnected ? 'Gemini ativo' : 'Multi-moeda'}
+              {geminiConnected ? 'Gemini · v1.2.1' : 'Multi-moeda · v1.2.1'}
             </div>
           </div>
         </div>

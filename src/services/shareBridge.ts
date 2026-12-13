@@ -21,14 +21,22 @@ export function isAndroidApp(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 }
 
-export async function pickImageFromNativeGallery(): Promise<SharedImagePayload | null> {
-  if (!isAndroidApp()) return null;
+export async function pickImageFromNativeGallery(): Promise<{
+  image: SharedImagePayload | null;
+  cancelled?: boolean;
+  error?: string;
+}> {
+  if (!isAndroidApp()) return { image: null };
   try {
     const res = await ShareIntent.pickFromGallery();
-    if (res.cancelled || !res.dataUrl) return null;
-    return res;
-  } catch {
-    return null;
+    if (res.cancelled) return { image: null, cancelled: true };
+    if (!res.dataUrl) return { image: null, error: 'Nenhuma imagem recebida da galeria.' };
+    return { image: res };
+  } catch (err) {
+    return {
+      image: null,
+      error: err instanceof Error ? err.message : 'Erro ao abrir galeria nativa.',
+    };
   }
 }
 

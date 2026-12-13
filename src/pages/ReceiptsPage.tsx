@@ -176,11 +176,15 @@ export function ReceiptsPage({
 
   async function handlePickFromGallery() {
     if (isAndroidApp()) {
-      const picked = await pickImageFromNativeGallery();
-      if (picked?.dataUrl) {
-        await processImageDataUrl(picked.dataUrl, picked.mimeType || 'image/jpeg');
+      const result = await pickImageFromNativeGallery();
+      if (result.cancelled) return;
+      if (result.image?.dataUrl) {
+        await processImageDataUrl(result.image.dataUrl, result.image.mimeType || 'image/jpeg');
+        return;
       }
-      return;
+      if (result.error) {
+        onNotify(`Usando seletor padrão (${result.error})`);
+      }
     }
     galleryInputRef.current?.click();
   }
