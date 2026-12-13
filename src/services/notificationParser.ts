@@ -189,8 +189,8 @@ export function extractAmountAndCurrency(
     { regex: /([\d.,]+)\s*€/i, currency: 'EUR' },
     { regex: /([\d.,]+)\s*EUR\b/i, currency: 'EUR' },
     { regex: /\bEUR\s*([\d.,]+)/i, currency: 'EUR' },
-    // PLN: 89,50 zł | 89.50 PLN | PLN 89.50
-    { regex: /([\d.,]+)\s*z[lł]\b/i, currency: 'PLN' },
+    // PLN: 89,50 zł | 89.50 PLN | PLN 89.50 (Unicode-safe boundary for ł)
+    { regex: /([\d.,]+)\s*z[lł](?![\p{L}])/iu, currency: 'PLN' },
     { regex: /([\d.,]+)\s*PLN\b/i, currency: 'PLN' },
     { regex: /\bPLN\s*([\d.,]+)/i, currency: 'PLN' },
     // GBP: £18.50 | 18.50 GBP
@@ -200,8 +200,8 @@ export function extractAmountAndCurrency(
     // CHF
     { regex: /\bCHF\s*([\d.,]+)/i, currency: 'CHF' },
     { regex: /([\d.,]+)\s*CHF\b/i, currency: 'CHF' },
-    // CZK
-    { regex: /([\d.,]+)\s*(?:K[cč]|CZK)\b/i, currency: 'CZK' },
+    // CZK (Unicode-safe boundary for č)
+    { regex: /([\d.,]+)\s*(?:K[cč]|CZK)(?![\p{L}])/iu, currency: 'CZK' },
     // HUF
     { regex: /([\d.,]+)\s*(?:Ft|HUF)\b/i, currency: 'HUF' },
     // SEK / DKK / NOK

@@ -79,6 +79,10 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
       setReconcileTxId(undefined);
       return;
     }
+    const matchingCurrencyAcc = accounts.find((a) => a.currency === draft.currency);
+    if (matchingCurrencyAcc) {
+      setSelectedAccountId(matchingCurrencyAcc.id);
+    }
     void findReconciliationMatches({
       storeName: draft.storeName,
       total: draft.total,
@@ -603,11 +607,11 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
               <thead>
                 <tr>
                   <th>Produto (Nome Limpo)</th>
-                  <th style={{ width: 76 }}>Qtd</th>
-                  <th style={{ width: 80 }}>Unid.</th>
-                  <th style={{ width: 105 }}>Vlr Unit. ({draft.currency})</th>
-                  <th style={{ width: 110 }}>Total</th>
-                  <th style={{ width: 190 }}>Categoria</th>
+                  <th style={{ width: 92 }}>Qtd</th>
+                  <th style={{ width: 82 }}>Unid.</th>
+                  <th style={{ width: 112 }}>Vlr Unit. ({draft.currency})</th>
+                  <th style={{ width: 112 }}>Total</th>
+                  <th style={{ width: 220 }}>Categoria</th>
                   <th style={{ width: 42 }} />
                 </tr>
               </thead>

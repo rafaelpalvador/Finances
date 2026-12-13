@@ -15,6 +15,7 @@ import {
   exportDatabaseJson,
   importDatabaseJson,
   resetAllAccountBalances,
+  switchPrimaryCurrency,
   updateSettings,
 } from '../db/database';
 import { ensureSeeded } from '../db/seed';
@@ -255,8 +256,8 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
               value={primaryCurrency}
               onChange={(e) => {
                 const c = e.target.value as CurrencyCode;
-                void updateSettings({ primaryCurrency: c });
-                onNotify(`Moeda principal alterada para ${c}.`);
+                void switchPrimaryCurrency(c);
+                onNotify(`Moeda principal alterada para ${c}. Metas e totais convertidos.`);
               }}
             >
               {SUPPORTED_CURRENCIES.map((c) => (

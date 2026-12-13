@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Layout, type NavTab } from './components/Layout';
-import { db, getSettings, updateSettings } from './db/database';
+import { db, getSettings, switchPrimaryCurrency, updateSettings } from './db/database';
 import { ensureSeeded } from './db/seed';
 import { fetchLiveEcbRates, type CurrencyCode } from './services/currencyService';
 import { startNativeNotificationListener } from './services/notificationBridge';
@@ -79,8 +79,8 @@ export function App() {
   }
 
   async function handleChangeCurrency(currency: CurrencyCode) {
-    await updateSettings({ primaryCurrency: currency });
-    notify(`Moeda principal alterada para ${currency}. Todos os totais foram convertidos.`);
+    await switchPrimaryCurrency(currency);
+    notify(`Moeda principal alterada para ${currency}. Metas e totais convertidos.`);
   }
 
   if (!ready) {

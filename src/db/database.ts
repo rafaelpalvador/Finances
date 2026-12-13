@@ -312,3 +312,31 @@ export async function resetAllAccountBalances(): Promise<void> {
   const accounts = await db.accounts.toArray();
   await Promise.all(accounts.map((acc) => db.accounts.update(acc.id, { balance: 0 })));
 }
+
+export async function switchPrimaryCurrency(newCurrency: AppSettings['primaryCurrency']): Promise<void> {
+  const current = await getSettings();
+  const oldCurrency = current.primaryCurrency;
+  if (oldCurrency === newCurrency) return;
+
+  const rates = current.exchangeRatesToEur;
+  const fromPerEur = rates[oldCurrency] ?? DEFAULT_EUR_RATES[oldCurrency] ?? 1;
+  const toPerEur = rates[newCurrency] ?? DEFAULT_EUR_RATES[newCurrency] ?? 1;
+  const factor = fromPerEur > 0 ? toPerEur / fromPerEur : 1;
+
+  await db.transaction('rw', [db.budgets, db.settings], async () => {
+    const budgets = await db.budgets.toArray();
+    await Promise.all(
+      budgets.map((b) =>
+        db.budgets.update(b.id, {
+          monthlyLimit: Number((b.monthlyLimit * factor).toFixed(2)),
+        }),
+      ),
+    );
+    await db.settings.put({
+      ...current,
+      primaryCurrency: newCurrency,
+      monthlyExpectedIncome: Number((current.monthlyExpectedIncome * factor).toFixed(2)),
+      savingsGoalMonthly: Number((current.savingsGoalMonthly * factor).toFixed(2)),
+    });
+  });
+}
