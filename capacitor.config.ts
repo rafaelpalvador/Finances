@@ -8,11 +8,6 @@ const config: CapacitorConfig = {
     allowMixedContent: false,
     backgroundColor: '#F7F7F5',
   },
-  plugins: {
-    Camera: {
-      presentationStyle: 'fullscreen',
-    },
-  },
 };
 
 export default config;
