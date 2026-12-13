@@ -6,14 +6,23 @@ import {
   computePersonalInflation,
   type ProductPriceInsight,
 } from '../services/analyticsService';
-import { formatBRL, formatShortDateBR } from '../utils/format';
+import {
+  DEFAULT_EUR_RATES,
+  formatMoney,
+  type CurrencyCode,
+} from '../services/currencyService';
+import { formatShortDateBR } from '../utils/format';
 
 export function InflationPage() {
   const items = useLiveQuery(() => db.receiptItems.toArray(), []) ?? [];
+  const settings = useLiveQuery(() => db.settings.get('default'));
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
+  const eurRates = settings?.exchangeRatesToEur ?? DEFAULT_EUR_RATES;
+
   const [search, setSearch] = useState('');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
-  const summary = computePersonalInflation(items);
+  const summary = computePersonalInflation(items, primaryCurrency, eurRates);
 
   const filteredProducts = summary.products.filter((p) => {
     if (!search.trim()) return true;
@@ -36,17 +45,17 @@ export function InflationPage() {
     <div className="stack-md">
       <header className="page-header">
         <div>
-          <h1 className="page-title">Inflação Pessoal & Inteligência de Mercado</h1>
+          <h1 className="page-title">Inflação Pessoal & Duelo de Mercados</h1>
           <p className="page-subtitle">
-            Inspirado no Destrincha: cada Nota Fiscal alimenta o histórico de preços dos produtos
-            que você realmente compra e mostra qual mercado sai mais barato.
+            Compare preços entre mercados e países (ex: Pingo Doce em EUR vs Biedronka em PLN)
+            convertidos automaticamente para <strong>{primaryCurrency}</strong>.
           </p>
         </div>
       </header>
 
       <section className="grid-3">
         <div className="kpi-card">
-          <div className="kpi-label">Inflação do Seu Carrinho</div>
+          <div className="kpi-label">Inflação do Seu Carrinho ({primaryCurrency})</div>
           <div
             className={`kpi-value ${
               summary.overallInflationPct > 2 ? 'kpi-negative' : 'kpi-positive'
@@ -61,23 +70,23 @@ export function InflationPage() {
         </div>
 
         <div className="kpi-card">
-          <div className="kpi-label">Melhor Mercado no Seu Histórico</div>
+          <div className="kpi-label">Mercado Mais Barato no Histórico</div>
           <div className="kpi-value" style={{ fontSize: 21 }}>
             {winnerMarket ? winnerMarket.storeName : '—'}
           </div>
           <div className="kpi-meta">
             {winnerMarket
-              ? `Venceu em ${winnerMarket.wins} de ${winnerMarket.itemsCompared} itens comparados (${
+              ? `Venceu em ${winnerMarket.wins} de ${winnerMarket.itemsCompared} itens (${
                   winnerMarket.avgBasketDiffPct <= 0
                     ? `${winnerMarket.avgBasketDiffPct.toFixed(1)}% mais barato`
                     : `+${winnerMarket.avgBasketDiffPct.toFixed(1)}%`
                 })`
-              : 'Escaneie 2 ou mais notas para comparar mercados'}
+              : 'Escaneie 2 ou mais faturas para comparar mercados'}
           </div>
         </div>
 
         <div className="kpi-card">
-          <div className="kpi-label">Itens Auditados nas Notas</div>
+          <div className="kpi-label">Itens Auditados nas Faturas</div>
           <div className="kpi-value">{summary.totalItemsLogged}</div>
           <div className="kpi-meta">
             {summary.products.length} produtos únicos catalogados localmente
@@ -85,18 +94,17 @@ export function InflationPage() {
         </div>
       </section>
 
-      {/* Market Duel + Selected Product Price Trend */}
       <section className="grid-asymmetric">
         <div className="surface stack-sm">
           <div className="surface-header" style={{ marginBottom: 4 }}>
             <div>
               <h2 className="surface-title">
-                Evolução de Preço:{' '}
+                Evolução de Preço ({primaryCurrency}):{' '}
                 {selectedProduct ? selectedProduct.normalizedName : 'Selecione um produto'}
               </h2>
               <p className="surface-caption">
                 {selectedProduct
-                  ? `Menor preço pago: ${formatBRL(selectedProduct.minPrice)} em ${selectedProduct.cheapestStore}`
+                  ? `Menor preço pago: ${formatMoney(selectedProduct.minPrice, primaryCurrency)} em ${selectedProduct.cheapestStore}`
                   : 'Clique em qualquer produto da tabela abaixo.'}
               </p>
             </div>
@@ -106,7 +114,11 @@ export function InflationPage() {
                   selectedProduct.changePct > 0 ? 'tag-expense' : 'tag-brand'
                 }`}
               >
-                {selectedProduct.changePct >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
+                {selectedProduct.changePct >= 0 ? (
+                  <TrendingUp size={12} />
+                ) : (
+                  <TrendingDown size={12} />
+                )}
                 {selectedProduct.changePct >= 0 ? '+' : ''}
                 {selectedProduct.changePct.toFixed(1)}%
               </span>
@@ -114,7 +126,7 @@ export function InflationPage() {
           </div>
 
           {selectedProduct && selectedProduct.history.length > 0 ? (
-            <PriceHistorySvg product={selectedProduct} />
+            <PriceHistorySvg product={selectedProduct} currency={primaryCurrency} />
           ) : (
             <div style={{ padding: 28, textAlign: 'center', color: 'var(--ink-muted)' }}>
               Nenhum histórico disponível ainda.
@@ -127,44 +139,49 @@ export function InflationPage() {
             <div>
               <h2 className="surface-title">Duelo de Mercados</h2>
               <p className="surface-caption">
-                Comparação direta apenas nos produtos idênticos comprados em mais de um local.
+                Comparação direta em {primaryCurrency} nos produtos repetidos entre lojas/países.
               </p>
             </div>
             <Store size={17} color="var(--brand)" />
           </div>
 
           <div className="row-list">
-            {summary.marketDuel.map((m, idx) => (
-              <div key={m.storeName} className="row-item">
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                    {idx === 0 && <Award size={15} color="var(--brand)" />}
-                    <strong style={{ fontSize: 14 }}>{m.storeName}</strong>
+            {summary.marketDuel.length === 0 ? (
+              <p style={{ fontSize: 13, color: 'var(--ink-muted)', padding: '12px 0' }}>
+                Envie faturas de diferentes mercados para comparar.
+              </p>
+            ) : (
+              summary.marketDuel.map((m, idx) => (
+                <div key={m.storeName} className="row-item">
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                      {idx === 0 && <Award size={15} color="var(--brand)" />}
+                      <strong style={{ fontSize: 14 }}>{m.storeName}</strong>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
+                      Mais barato em {m.wins} de {m.itemsCompared} itens · Total:{' '}
+                      {formatMoney(m.totalSpent, primaryCurrency)}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
-                    Mais barato em {m.wins} de {m.itemsCompared} itens · Gasto total:{' '}
-                    {formatBRL(m.totalSpent)}
-                  </div>
+                  <span
+                    className={`tag mono ${m.avgBasketDiffPct <= 0 ? 'tag-brand' : 'tag-expense'}`}
+                  >
+                    {m.avgBasketDiffPct <= 0 ? '' : '+'}
+                    {m.avgBasketDiffPct.toFixed(1)}%
+                  </span>
                 </div>
-                <span
-                  className={`tag mono ${m.avgBasketDiffPct <= 0 ? 'tag-brand' : 'tag-expense'}`}
-                >
-                  {m.avgBasketDiffPct <= 0 ? '' : '+'}
-                  {m.avgBasketDiffPct.toFixed(1)}%
-                </span>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </section>
 
-      {/* Searchable Product Price Table */}
       <section className="surface stack-sm">
         <div className="surface-header" style={{ marginBottom: 4 }}>
           <div>
-            <h2 className="surface-title">Histórico de Preços por Produto</h2>
+            <h2 className="surface-title">Histórico de Preços por Produto ({primaryCurrency})</h2>
             <p className="surface-caption">
-              Clique em uma linha para ver o gráfico de variação e em qual mercado saiu mais em conta.
+              Clique em uma linha para visualizar o gráfico de evolução entre lojas e países.
             </p>
           </div>
           <div style={{ position: 'relative', minWidth: 250 }}>
@@ -203,6 +220,7 @@ export function InflationPage() {
             <tbody>
               {filteredProducts.map((p) => {
                 const isSelected = selectedProduct?.key === p.key;
+                const latestHist = p.history[p.history.length - 1];
                 return (
                   <tr
                     key={p.key}
@@ -222,10 +240,17 @@ export function InflationPage() {
                       <span className="tag">{p.category}</span>
                     </td>
                     <td className="text-right mono" style={{ color: 'var(--brand)', fontWeight: 600 }}>
-                      {formatBRL(p.minPrice)}/{p.unit.toLowerCase()}
+                      {formatMoney(p.minPrice, primaryCurrency)}/{p.unit.toLowerCase()}
                     </td>
                     <td className="text-right mono" style={{ fontWeight: 700 }}>
-                      {formatBRL(p.latestPrice)}/{p.unit.toLowerCase()}
+                      <div>
+                        {formatMoney(p.latestPrice, primaryCurrency)}/{p.unit.toLowerCase()}
+                      </div>
+                      {latestHist && latestHist.originalCurrency !== primaryCurrency && (
+                        <div style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--ink-muted)' }}>
+                          orig. {formatMoney(latestHist.originalPrice, latestHist.originalCurrency)}
+                        </div>
+                      )}
                     </td>
                     <td className="text-right">
                       {p.occurrences >= 2 ? (
@@ -257,7 +282,13 @@ export function InflationPage() {
   );
 }
 
-function PriceHistorySvg({ product }: { product: ProductPriceInsight }) {
+function PriceHistorySvg({
+  product,
+  currency,
+}: {
+  product: ProductPriceInsight;
+  currency: CurrencyCode;
+}) {
   const pts = product.history;
   const w = 540;
   const h = 210;
@@ -286,7 +317,6 @@ function PriceHistorySvg({ product }: { product: ProductPriceInsight }) {
   return (
     <div style={{ width: '100%', overflowX: 'auto' }}>
       <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', minWidth: 380 }}>
-        {/* Horizontal guide lines */}
         {[0, 0.5, 1].map((t) => {
           const y = h - padBottom - t * (h - padTop - padBottom);
           const val = minP + t * range;
@@ -308,7 +338,7 @@ function PriceHistorySvg({ product }: { product: ProductPriceInsight }) {
                 fill="var(--ink-muted)"
                 className="mono"
               >
-                {formatBRL(val)}
+                {formatMoney(val, currency)}
               </text>
             </g>
           );
@@ -326,7 +356,6 @@ function PriceHistorySvg({ product }: { product: ProductPriceInsight }) {
         )}
 
         {coords.map((c, idx) => {
-          // Place label below local valleys so the rising/falling line never crosses the text
           const prevY = idx > 0 ? coords[idx - 1].y : c.y;
           const nextY = idx < coords.length - 1 ? coords[idx + 1].y : c.y;
           const isValley = c.y > prevY + 4 && c.y > nextY + 4;
@@ -350,16 +379,10 @@ function PriceHistorySvg({ product }: { product: ProductPriceInsight }) {
                 fill="var(--ink-primary)"
                 className="mono"
               >
-                {formatBRL(c.price)}
+                {formatMoney(c.price, currency)}
               </text>
-              <text
-                x={c.x}
-                y={h - 8}
-                textAnchor="middle"
-                fontSize={10}
-                fill="var(--ink-muted)"
-              >
-                {formatShortDateBR(c.date)} · {c.store.split(' ')[0]}
+              <text x={c.x} y={h - 8} textAnchor="middle" fontSize={10} fill="var(--ink-muted)">
+                {formatShortDateBR(c.date)} · {c.store.split(' ')[0]} ({c.originalCurrency})
               </text>
             </g>
           );

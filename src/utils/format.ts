@@ -1,9 +1,11 @@
+import { formatMoney, type CurrencyCode } from '../services/currencyService';
+
 export function formatBRL(value: number): string {
-  return new Intl.NumberFormat('pt-BR', {
-    style: 'currency',
-    currency: 'BRL',
-  }).format(Number.isFinite(value) ? value : 0);
+  return formatMoney(value, 'BRL');
 }
+
+export { formatMoney };
+export type { CurrencyCode };
 
 export function formatNumber(value: number, decimals = 2): string {
   return new Intl.NumberFormat('pt-BR', {

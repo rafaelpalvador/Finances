@@ -1,3 +1,8 @@
+import {
+  convertCurrency,
+  DEFAULT_EUR_RATES,
+  type CurrencyCode,
+} from './currencyService';
 import type {
   Account,
   BudgetGoal,
@@ -14,18 +19,20 @@ export interface ProductPriceInsight {
   category: ExpenseCategory;
   unit: string;
   occurrences: number;
-  firstPrice: number;
-  latestPrice: number;
-  minPrice: number;
-  maxPrice: number;
-  avgPrice: number;
+  firstPrice: number; // in primaryCurrency
+  latestPrice: number; // in primaryCurrency
+  minPrice: number; // in primaryCurrency
+  maxPrice: number; // in primaryCurrency
+  avgPrice: number; // in primaryCurrency
   changePct: number;
   cheapestStore: string;
   latestStore: string;
   latestDate: string;
   history: {
     date: string;
-    price: number;
+    price: number; // converted to primaryCurrency
+    originalPrice: number;
+    originalCurrency: CurrencyCode;
     store: string;
     quantity: number;
   }[];
@@ -36,7 +43,7 @@ export interface MarketDuelEntry {
   wins: number;
   itemsCompared: number;
   avgBasketDiffPct: number;
-  totalSpent: number;
+  totalSpent: number; // converted to primaryCurrency
 }
 
 export interface PersonalInflationSummary {
@@ -47,7 +54,11 @@ export interface PersonalInflationSummary {
   marketDuel: MarketDuelEntry[];
 }
 
-export function computePersonalInflation(items: ReceiptItem[]): PersonalInflationSummary {
+export function computePersonalInflation(
+  items: ReceiptItem[],
+  primaryCurrency: CurrencyCode = 'EUR',
+  eurRates: Record<string, number> = DEFAULT_EUR_RATES,
+): PersonalInflationSummary {
   const groups = new Map<string, ReceiptItem[]>();
 
   for (const item of items) {
@@ -65,48 +76,61 @@ export function computePersonalInflation(items: ReceiptItem[]): PersonalInflatio
 
   for (const [key, list] of groups.entries()) {
     const sorted = [...list].sort((a, b) => a.purchaseDate.localeCompare(b.purchaseDate));
-    const prices = sorted.map((i) => i.unitPrice);
-    const first = sorted[0];
-    const latest = sorted[sorted.length - 1];
-    const minItem = sorted.reduce((best, cur) => (cur.unitPrice < best.unitPrice ? cur : best), sorted[0]);
+    const converted = sorted.map((it) => {
+      const origCur = it.currency ?? primaryCurrency;
+      return {
+        item: it,
+        priceInPrimary: convertCurrency(it.unitPrice, origCur, primaryCurrency, eurRates),
+        origCur,
+      };
+    });
+
+    const prices = converted.map((c) => c.priceInPrimary);
+    const first = converted[0];
+    const latest = converted[converted.length - 1];
+    const minEntry = converted.reduce(
+      (best, cur) => (cur.priceInPrimary < best.priceInPrimary ? cur : best),
+      converted[0],
+    );
     const maxPrice = Math.max(...prices);
     const avgPrice = prices.reduce((s, p) => s + p, 0) / prices.length;
     const changePct =
-      sorted.length >= 2 && first.unitPrice > 0
-        ? ((latest.unitPrice - first.unitPrice) / first.unitPrice) * 100
+      converted.length >= 2 && first.priceInPrimary > 0
+        ? ((latest.priceInPrimary - first.priceInPrimary) / first.priceInPrimary) * 100
         : 0;
 
-    if (sorted.length >= 2) {
+    if (converted.length >= 2) {
       trackedWithHistory += 1;
-      weightedPrev += first.unitPrice;
-      weightedCurr += latest.unitPrice;
+      weightedPrev += first.priceInPrimary;
+      weightedCurr += latest.priceInPrimary;
     }
 
     products.push({
       key,
-      normalizedName: latest.normalizedName,
-      category: latest.category,
-      unit: latest.unit,
-      occurrences: sorted.length,
-      firstPrice: first.unitPrice,
-      latestPrice: latest.unitPrice,
-      minPrice: minItem.unitPrice,
+      normalizedName: latest.item.normalizedName,
+      category: latest.item.category,
+      unit: latest.item.unit,
+      occurrences: converted.length,
+      firstPrice: first.priceInPrimary,
+      latestPrice: latest.priceInPrimary,
+      minPrice: minEntry.priceInPrimary,
       maxPrice,
       avgPrice,
       changePct,
-      cheapestStore: minItem.storeName,
-      latestStore: latest.storeName,
-      latestDate: latest.purchaseDate,
-      history: sorted.map((s) => ({
-        date: s.purchaseDate,
-        price: s.unitPrice,
-        store: s.storeName,
-        quantity: s.quantity,
+      cheapestStore: minEntry.item.storeName,
+      latestStore: latest.item.storeName,
+      latestDate: latest.item.purchaseDate,
+      history: converted.map((c) => ({
+        date: c.item.purchaseDate,
+        price: Number(c.priceInPrimary.toFixed(2)),
+        originalPrice: c.item.unitPrice,
+        originalCurrency: c.origCur,
+        store: c.item.storeName,
+        quantity: c.item.quantity,
       })),
     });
   }
 
-  // Market Duel: compare average unit prices for shared products across stores
   const storeStats = new Map<
     string,
     { wins: number; itemsCompared: number; diffSum: number; totalSpent: number }
@@ -119,7 +143,12 @@ export function computePersonalInflation(items: ReceiptItem[]): PersonalInflatio
       diffSum: 0,
       totalSpent: 0,
     };
-    st.totalSpent += item.totalPrice;
+    st.totalSpent += convertCurrency(
+      item.totalPrice,
+      item.currency ?? primaryCurrency,
+      primaryCurrency,
+      eurRates,
+    );
     storeStats.set(item.storeName, st);
   }
 
@@ -164,7 +193,9 @@ export function computePersonalInflation(items: ReceiptItem[]): PersonalInflatio
   const overallInflationPct =
     weightedPrev > 0 ? ((weightedCurr - weightedPrev) / weightedPrev) * 100 : 0;
 
-  products.sort((a, b) => b.occurrences - a.occurrences || Math.abs(b.changePct) - Math.abs(a.changePct));
+  products.sort(
+    (a, b) => b.occurrences - a.occurrences || Math.abs(b.changePct) - Math.abs(a.changePct),
+  );
 
   return {
     overallInflationPct,
@@ -192,7 +223,10 @@ export function computeSafeToSpend(params: {
   subscriptions: SubscriptionItem[];
   expectedIncome: number;
   savingsGoal: number;
+  primaryCurrency: CurrencyCode;
+  eurRates: Record<string, number>;
 }): SafeToSpendSummary {
+  const { primaryCurrency, eurRates } = params;
   const today = new Date();
   const currentMonth = todayISO().slice(0, 7);
   const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
@@ -201,24 +235,37 @@ export function computeSafeToSpend(params: {
   const monthTx = params.transactions.filter((t) => t.date.startsWith(currentMonth));
   const loggedIncome = monthTx
     .filter((t) => t.type === 'income')
-    .reduce((s, t) => s + t.amount, 0);
+    .reduce(
+      (s, t) => s + convertCurrency(t.amount, t.currency ?? primaryCurrency, primaryCurrency, eurRates),
+      0,
+    );
   const monthIncome = Math.max(params.expectedIncome, loggedIncome);
 
   const refunds = monthTx
     .filter((t) => t.type === 'refund')
-    .reduce((s, t) => s + t.amount, 0);
+    .reduce(
+      (s, t) => s + convertCurrency(t.amount, t.currency ?? primaryCurrency, primaryCurrency, eurRates),
+      0,
+    );
 
   const totalSpent = Math.max(
     0,
     monthTx
       .filter((t) => t.type === 'expense')
-      .reduce((s, t) => s + t.amount, 0) - refunds,
+      .reduce(
+        (s, t) =>
+          s + convertCurrency(t.amount, t.currency ?? primaryCurrency, primaryCurrency, eurRates),
+        0,
+      ) - refunds,
   );
 
-  // Active subscriptions due later this month that haven't been charged yet
   const remainingSubscriptions = params.subscriptions
     .filter((s) => s.active && s.billingCycle === 'monthly' && s.nextBillingDate.startsWith(currentMonth))
-    .reduce((sum, s) => sum + s.amount, 0);
+    .reduce(
+      (sum, s) =>
+        sum + convertCurrency(s.amount, s.currency ?? primaryCurrency, primaryCurrency, eurRates),
+      0,
+    );
 
   const committedBills = remainingSubscriptions;
   const spendableEnvelope = Math.max(0, monthIncome - params.savingsGoal - committedBills);
@@ -242,7 +289,7 @@ export function computeSafeToSpend(params: {
 
 export interface CategoryBreakdown {
   category: ExpenseCategory;
-  spent: number;
+  spent: number; // in primaryCurrency
   budgetLimit: number;
   pctOfTotal: number;
   txCount: number;
@@ -251,23 +298,26 @@ export interface CategoryBreakdown {
 export function computeCategoryBreakdown(
   transactions: Transaction[],
   budgets: BudgetGoal[],
+  primaryCurrency: CurrencyCode = 'EUR',
+  eurRates: Record<string, number> = DEFAULT_EUR_RATES,
   monthPrefix = todayISO().slice(0, 7),
 ): CategoryBreakdown[] {
   const map = new Map<ExpenseCategory, { spent: number; txCount: number }>();
 
   for (const tx of transactions) {
     if (tx.type !== 'expense' || !tx.date.startsWith(monthPrefix)) continue;
+    const txCur = tx.currency ?? primaryCurrency;
 
     if (tx.categorySplits && tx.categorySplits.length > 0) {
       for (const sp of tx.categorySplits) {
         const cur = map.get(sp.category) ?? { spent: 0, txCount: 0 };
-        cur.spent += sp.amount;
+        cur.spent += convertCurrency(sp.amount, txCur, primaryCurrency, eurRates);
         cur.txCount += 1;
         map.set(sp.category, cur);
       }
     } else {
       const cur = map.get(tx.category) ?? { spent: 0, txCount: 0 };
-      cur.spent += tx.amount;
+      cur.spent += convertCurrency(tx.amount, txCur, primaryCurrency, eurRates);
       cur.txCount += 1;
       map.set(tx.category, cur);
     }
@@ -290,18 +340,31 @@ export function computeCategoryBreakdown(
 export interface InstallmentProjection {
   monthLabel: string;
   monthKey: string;
-  total: number;
-  items: { merchant: string; amount: number; installmentLabel: string; accountName: string }[];
+  total: number; // in primaryCurrency
+  items: {
+    merchant: string;
+    amount: number; // converted to primaryCurrency
+    originalAmount: number;
+    originalCurrency: CurrencyCode;
+    installmentLabel: string;
+    accountName: string;
+  }[];
 }
 
 export function computeInstallmentProjections(
   transactions: Transaction[],
   accounts: Account[],
+  primaryCurrency: CurrencyCode = 'EUR',
+  eurRates: Record<string, number> = DEFAULT_EUR_RATES,
   monthsAhead = 5,
 ): InstallmentProjection[] {
   const accountMap = new Map(accounts.map((a) => [a.id, a.name]));
   const installmentTx = transactions.filter(
-    (t) => t.type === 'expense' && t.installmentCurrent && t.installmentTotal && t.installmentTotal > 1,
+    (t) =>
+      t.type === 'expense' &&
+      t.installmentCurrent &&
+      t.installmentTotal &&
+      t.installmentTotal > 1,
   );
 
   const now = new Date();
@@ -319,10 +382,14 @@ export function computeInstallmentProjections(
     for (const tx of installmentTx) {
       const futureParcel = (tx.installmentCurrent ?? 1) + offset;
       if (futureParcel <= (tx.installmentTotal ?? 1)) {
-        total += tx.amount;
+        const origCur = tx.currency ?? primaryCurrency;
+        const conv = convertCurrency(tx.amount, origCur, primaryCurrency, eurRates);
+        total += conv;
         items.push({
           merchant: tx.merchant,
-          amount: tx.amount,
+          amount: Number(conv.toFixed(2)),
+          originalAmount: tx.amount,
+          originalCurrency: origCur,
           installmentLabel: `${futureParcel}/${tx.installmentTotal}`,
           accountName: accountMap.get(tx.accountId) ?? 'Cartão',
         });

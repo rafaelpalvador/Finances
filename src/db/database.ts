@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { DEFAULT_EUR_RATES } from '../services/currencyService';
 import type {
   Account,
   AiChatMessage,
@@ -41,6 +42,61 @@ export class NexoFinanceDB extends Dexie {
       aiMessages: 'id, createdAt',
       settings: 'id',
     });
+
+    // v2: Multi-currency support (EUR, PLN, BRL, GBP, USD, etc.)
+    this.version(2)
+      .stores({
+        accounts: 'id, type, institution, currency',
+        transactions: 'id, date, type, category, accountId, status, origin, receiptId, currency',
+        receipts: 'id, purchaseDate, storeName, transactionId, currency',
+        receiptItems: 'id, receiptId, normalizedName, category, storeName, purchaseDate, currency',
+        notificationRules: 'id, packageName, enabled, region',
+        rawNotifications: 'id, packageName, receivedAt, status',
+        categoryLearnings: 'id, keyword, scope',
+        subscriptions: 'id, nextBillingDate, active, currency',
+        budgets: 'id, category',
+        aiMessages: 'id, createdAt',
+        settings: 'id',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('accounts')
+          .toCollection()
+          .modify((a: Partial<Account>) => {
+            if (!a.currency) a.currency = 'EUR';
+          });
+        await tx
+          .table('transactions')
+          .toCollection()
+          .modify((t: Partial<Transaction>) => {
+            if (!t.currency) t.currency = 'EUR';
+          });
+        await tx
+          .table('receipts')
+          .toCollection()
+          .modify((r: Partial<Receipt>) => {
+            if (!r.currency) r.currency = 'EUR';
+          });
+        await tx
+          .table('receiptItems')
+          .toCollection()
+          .modify((i: Partial<ReceiptItem>) => {
+            if (!i.currency) i.currency = 'EUR';
+          });
+        await tx
+          .table('subscriptions')
+          .toCollection()
+          .modify((s: Partial<SubscriptionItem>) => {
+            if (!s.currency) s.currency = 'EUR';
+          });
+        await tx
+          .table('settings')
+          .toCollection()
+          .modify((s: Partial<AppSettings>) => {
+            if (!s.primaryCurrency) s.primaryCurrency = 'EUR';
+            if (!s.exchangeRatesToEur) s.exchangeRatesToEur = { ...DEFAULT_EUR_RATES };
+          });
+      });
   }
 }
 
@@ -48,12 +104,15 @@ export const db = new NexoFinanceDB();
 
 export const DEFAULT_SETTINGS: AppSettings = {
   id: 'default',
+  primaryCurrency: 'EUR',
+  exchangeRatesToEur: { ...DEFAULT_EUR_RATES },
+  ratesUpdatedAt: undefined,
   geminiApiKey: '',
   extractionModel: 'gemini-2.5-flash',
   analysisModel: 'gemini-2.5-flash',
   anonymizePrompts: false,
-  monthlyExpectedIncome: 11500,
-  savingsGoalMonthly: 2000,
+  monthlyExpectedIncome: 3400,
+  savingsGoalMonthly: 600,
   autoApproveNotifications: false,
   theme: 'light',
   aiCallsCount: {
@@ -66,7 +125,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export async function getSettings(): Promise<AppSettings> {
   const existing = await db.settings.get('default');
-  if (existing) return existing;
+  if (existing) {
+    return {
+      ...DEFAULT_SETTINGS,
+      ...existing,
+      primaryCurrency: existing.primaryCurrency ?? 'EUR',
+      exchangeRatesToEur: {
+        ...DEFAULT_EUR_RATES,
+        ...(existing.exchangeRatesToEur ?? {}),
+      },
+    };
+  }
   await db.settings.put(DEFAULT_SETTINGS);
   return DEFAULT_SETTINGS;
 }
@@ -77,6 +146,9 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
     ...current,
     ...partial,
     id: 'default',
+    exchangeRatesToEur: partial.exchangeRatesToEur
+      ? { ...current.exchangeRatesToEur, ...partial.exchangeRatesToEur }
+      : current.exchangeRatesToEur,
     aiCallsCount: partial.aiCallsCount
       ? { ...current.aiCallsCount, ...partial.aiCallsCount }
       : current.aiCallsCount,
@@ -120,14 +192,13 @@ export async function exportDatabaseJson(): Promise<string> {
     db.settings.toArray(),
   ]);
 
-  // Never export raw API key into backup file for safety unless user explicitly pastes it again
   const safeSettings = settings.map((s) => ({ ...s, geminiApiKey: '' }));
 
   return JSON.stringify(
     {
       exportedAt: new Date().toISOString(),
       app: 'Nexo Finanças',
-      version: 1,
+      version: 2,
       data: {
         accounts,
         transactions,

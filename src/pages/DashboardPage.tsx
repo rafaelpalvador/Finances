@@ -16,12 +16,18 @@ import {
   computeSafeToSpend,
 } from '../services/analyticsService';
 import {
+  convertCurrency,
+  DEFAULT_EUR_RATES,
+  formatMoney,
+  type CurrencyCode,
+} from '../services/currencyService';
+import {
   CATEGORY_COLORS,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   type Transaction,
 } from '../types/finance';
-import { formatBRL, formatShortDateBR, normalizeText } from '../utils/format';
+import { formatShortDateBR, normalizeText } from '../utils/format';
 import { SankeyChart } from '../components/SankeyChart';
 import type { NavTab } from '../components/Layout';
 
@@ -40,15 +46,20 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
   const receiptItems = useLiveQuery(() => db.receiptItems.toArray(), []) ?? [];
   const settings = useLiveQuery(() => db.settings.get('default'));
 
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
+  const eurRates = settings?.exchangeRatesToEur ?? DEFAULT_EUR_RATES;
+
   const safe = computeSafeToSpend({
     transactions,
     subscriptions,
     expectedIncome: settings?.monthlyExpectedIncome ?? 0,
     savingsGoal: settings?.savingsGoalMonthly ?? 0,
+    primaryCurrency,
+    eurRates,
   });
 
-  const breakdown = computeCategoryBreakdown(transactions, budgets);
-  const inflation = computePersonalInflation(receiptItems);
+  const breakdown = computeCategoryBreakdown(transactions, budgets, primaryCurrency, eurRates);
+  const inflation = computePersonalInflation(receiptItems, primaryCurrency, eurRates);
 
   const pendingReview = transactions
     .filter((t) => t.status === 'pending_review')
@@ -56,7 +67,15 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
 
   const openCreditBills = accounts
     .filter((a) => a.type === 'credit_card')
-    .reduce((s, a) => s + a.balance, 0);
+    .reduce(
+      (s, a) =>
+        s + convertCurrency(a.balance, a.currency ?? primaryCurrency, primaryCurrency, eurRates),
+      0,
+    );
+
+  const distinctCurrencies = new Set(
+    [...accounts.map((a) => a.currency), ...transactions.map((t) => t.currency)].filter(Boolean),
+  );
 
   const accountMap = new Map(accounts.map((a) => [a.id, a]));
 
@@ -99,7 +118,10 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
         <div>
           <h1 className="page-title">Visão Geral</h1>
           <p className="page-subtitle">
-            Fluxo de caixa, compras capturadas de notificações e inteligência de notas fiscais.
+            Totais consolidados em <strong>{primaryCurrency}</strong>
+            {distinctCurrencies.size > 1
+              ? ` (${distinctCurrencies.size} moedas convertidas automaticamente)`
+              : ' · Fluxo de caixa, notificações e faturas.'}
           </p>
         </div>
         <div className="header-actions">
@@ -110,7 +132,7 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             onClick={() => onNavigate('receipts')}
           >
             <ReceiptText size={16} />
-            Enviar Foto de NF
+            Enviar Foto de Fatura
           </button>
           <button
             id="dash-btn-simulate-notif"
@@ -160,8 +182,8 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
               Zerar todos os números agora?
             </strong>
             <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginTop: 2 }}>
-              Apaga lançamentos, notas, notificações e zera faturas/saldos/metas para R$ 0,00 (sua
-              chave do Google Gemini é mantida).
+              Apaga lançamentos, faturas, notificações e zera saldos/metas para{' '}
+              {formatMoney(0, primaryCurrency)} (sua chave do Google Gemini e moeda são mantidas).
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -185,19 +207,20 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
         </section>
       )}
 
-      {/* Top 4 KPIs (Quicken Simplifi Safe-to-Spend + Destrincha Inflation + Cards) */}
+      {/* Top 4 KPIs in Primary Currency */}
       <section className="grid-kpi" aria-label="Indicadores principais">
         <div className="kpi-card">
           <div className="kpi-label">
             <span>Livre para Gastar (Mês)</span>
-            <span className="tag tag-brand">Simplifi</span>
+            <span className="tag tag-brand">{primaryCurrency}</span>
           </div>
           <div className={`kpi-value ${safe.safeToSpendMonth >= 0 ? 'kpi-positive' : 'kpi-negative'}`}>
-            {formatBRL(safe.safeToSpendMonth)}
+            {formatMoney(safe.safeToSpendMonth, primaryCurrency)}
           </div>
           <div className="kpi-meta num">
-            <strong>{formatBRL(Math.max(0, safe.safeToSpendPerDay))}/dia</strong> nos próximos{' '}
-            {safe.daysLeftInMonth} dias (já descontando meta de {formatBRL(safe.savingsGoal)})
+            <strong>{formatMoney(Math.max(0, safe.safeToSpendPerDay), primaryCurrency)}/dia</strong>{' '}
+            nos próximos {safe.daysLeftInMonth} dias (meta:{' '}
+            {formatMoney(safe.savingsGoal, primaryCurrency)})
           </div>
         </div>
 
@@ -206,7 +229,7 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             <span>Gasto no Mês</span>
             <span className="tag">{safe.budgetUtilizationPct.toFixed(0)}%</span>
           </div>
-          <div className="kpi-value">{formatBRL(safe.totalSpent)}</div>
+          <div className="kpi-value">{formatMoney(safe.totalSpent, primaryCurrency)}</div>
           <div className="progress-track" style={{ marginTop: 4 }}>
             <div
               className={`progress-fill ${
@@ -220,18 +243,21 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             />
           </div>
           <div className="kpi-meta">
-            Renda base: {formatBRL(safe.monthIncome)} · Contas futuras: {formatBRL(safe.committedBills)}
+            Renda base: {formatMoney(safe.monthIncome, primaryCurrency)} · Contas futuras:{' '}
+            {formatMoney(safe.committedBills, primaryCurrency)}
           </div>
         </div>
 
         <div className="kpi-card">
           <div className="kpi-label">
-            <span>Faturas de Cartão Abertas</span>
-            <span className="tag">{accounts.filter((a) => a.type === 'credit_card').length} cartões</span>
+            <span>Faturas Abertas ({primaryCurrency})</span>
+            <span className="tag">
+              {accounts.filter((a) => a.type === 'credit_card').length} cartões
+            </span>
           </div>
-          <div className="kpi-value">{formatBRL(openCreditBills)}</div>
+          <div className="kpi-value">{formatMoney(openCreditBills, primaryCurrency)}</div>
           <div className="kpi-meta">
-            Inclui compras parceladas e notificações capturadas no mês
+            Consolidado de cartões em diferentes moedas pela taxa atual
           </div>
         </div>
 
@@ -253,20 +279,20 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             {inflation.overallInflationPct.toFixed(1)}%
           </div>
           <div className="kpi-meta">
-            Baseado em {inflation.totalItemsLogged} itens de NF ({inflation.trackedProductsCount}{' '}
-            produtos comparados)
+            {inflation.totalItemsLogged} itens de faturas ({inflation.trackedProductsCount} produtos
+            comparados em {primaryCurrency})
           </div>
         </div>
       </section>
 
-      {/* Main Asymmetric Section: Copilot Money "To Review" Queue + Monarch Sankey */}
+      {/* Sankey + Copilot Money "To Review" Queue */}
       <section className="grid-asymmetric">
         <div className="surface">
           <div className="surface-header">
             <div>
               <h2 className="surface-title">Fluxo de Caixa Mensal (Sankey)</h2>
               <p className="surface-caption">
-                Para onde sua renda está indo — incluindo divisão automática por produto das NFs.
+                Todas as moedas convertidas para {primaryCurrency}, com divisão por item das faturas.
               </p>
             </div>
             <span className="tag tag-brand">Split por item ativo</span>
@@ -275,6 +301,7 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             income={safe.monthIncome}
             categories={breakdown.map((b) => ({ category: b.category, spent: b.spent }))}
             savingsOrRemaining={Math.max(0, safe.monthIncome - safe.totalSpent)}
+            currency={primaryCurrency}
           />
         </div>
 
@@ -283,7 +310,7 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             <div>
               <h2 className="surface-title">Fila "Para Revisar"</h2>
               <p className="surface-caption">
-                Compras capturadas via notificação aguardando aprovação ou vínculo com NF.
+                Compras capturadas via notificação em qualquer moeda.
               </p>
             </div>
             {pendingReview.length > 0 && (
@@ -300,30 +327,26 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
           </div>
 
           {pendingReview.length === 0 ? (
-            <div
-              style={{
-                padding: '28px 14px',
-                textAlign: 'center',
-                color: 'var(--ink-muted)',
-              }}
-            >
+            <div style={{ padding: '28px 14px', textAlign: 'center', color: 'var(--ink-muted)' }}>
               <p style={{ fontWeight: 600, color: 'var(--ink-primary)', marginBottom: 4 }}>
                 Tudo revisado!
               </p>
               <p style={{ fontSize: 13 }}>
-                Novas compras detectadas nas notificações do celular aparecerão aqui.
+                Novas compras detectadas nas notificações (EUR, PLN, BRL, etc.) aparecerão aqui.
               </p>
             </div>
           ) : (
             <div className="row-list">
               {pendingReview.map((tx) => {
                 const acc = accountMap.get(tx.accountId);
+                const txCur = tx.currency ?? primaryCurrency;
+                const converted = convertCurrency(tx.amount, txCur, primaryCurrency, eurRates);
                 return (
                   <div key={tx.id} className="row-item" style={{ alignItems: 'flex-start' }}>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <strong style={{ fontSize: 13.5 }}>{tx.merchant}</strong>
-                        <span className="tag tag-warning">Notificação</span>
+                        <span className="tag tag-warning">{txCur}</span>
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 2 }}>
                         {formatShortDateBR(tx.date)} {tx.time ?? ''} · {acc?.name ?? 'Conta'}
@@ -348,20 +371,33 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => onNavigate('receipts')}
-                          title="Subir foto da Nota Fiscal para vincular itens a esta compra"
                         >
-                          + Anexar NF
+                          + Anexar Fatura
                         </button>
                       </div>
                     </div>
 
-                    <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8 }}>
+                    <div
+                      style={{
+                        textAlign: 'right',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-end',
+                        gap: 4,
+                      }}
+                    >
                       <span className="mono" style={{ fontWeight: 700, fontSize: 14 }}>
-                        {formatBRL(tx.amount)}
+                        {formatMoney(tx.amount, txCur)}
                       </span>
+                      {txCur !== primaryCurrency && (
+                        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                          ≈ {formatMoney(converted, primaryCurrency)}
+                        </span>
+                      )}
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
+                        style={{ marginTop: 4 }}
                         onClick={() => approveTransaction(tx)}
                       >
                         <Check size={14} />
@@ -380,9 +416,9 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
       <section className="surface">
         <div className="surface-header">
           <div>
-            <h2 className="surface-title">Orçamento por Categoria</h2>
+            <h2 className="surface-title">Orçamento por Categoria ({primaryCurrency})</h2>
             <p className="surface-caption">
-              Valores reais já considerando a separação automática de itens dentro das Notas Fiscais.
+              Valores reais convertidos já considerando o split de produtos das faturas.
             </p>
           </div>
           <button
@@ -395,58 +431,79 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
           </button>
         </div>
 
-        <div className="grid-3">
-          {breakdown.slice(0, 6).map((item) => {
-            const pct = item.budgetLimit > 0 ? (item.spent / item.budgetLimit) * 100 : 0;
-            const color = CATEGORY_COLORS[item.category] ?? '#0F6A4B';
-            return (
-              <div key={item.category} className="surface-tight">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <span style={{ fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 7 }}>
+        {breakdown.length === 0 ? (
+          <p style={{ fontSize: 13, color: 'var(--ink-muted)', padding: '12px 0' }}>
+            Nenhuma despesa registrada neste mês ainda.
+          </p>
+        ) : (
+          <div className="grid-3">
+            {breakdown.slice(0, 6).map((item) => {
+              const pct = item.budgetLimit > 0 ? (item.spent / item.budgetLimit) * 100 : 0;
+              const color = CATEGORY_COLORS[item.category] ?? '#0F6A4B';
+              return (
+                <div key={item.category} className="surface-tight">
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: 8,
+                    }}
+                  >
                     <span
                       style={{
-                        width: 9,
-                        height: 9,
-                        borderRadius: '50%',
-                        background: color,
-                        display: 'inline-block',
+                        fontWeight: 600,
+                        fontSize: 13,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 7,
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 9,
+                          height: 9,
+                          borderRadius: '50%',
+                          background: color,
+                          display: 'inline-block',
+                        }}
+                      />
+                      {item.category}
+                    </span>
+                    <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
+                      {formatMoney(item.spent, primaryCurrency)}
+                    </span>
+                  </div>
+                  <div className="progress-track">
+                    <div
+                      className={`progress-fill ${pct > 100 ? 'danger' : pct > 80 ? 'warning' : ''}`}
+                      style={{
+                        width: `${Math.min(100, item.budgetLimit > 0 ? pct : item.pctOfTotal)}%`,
+                        background: pct <= 80 ? color : undefined,
                       }}
                     />
-                    {item.category}
-                  </span>
-                  <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
-                    {formatBRL(item.spent)}
-                  </span>
-                </div>
-                <div className="progress-track">
+                  </div>
                   <div
-                    className={`progress-fill ${pct > 100 ? 'danger' : pct > 80 ? 'warning' : ''}`}
                     style={{
-                      width: `${Math.min(100, item.budgetLimit > 0 ? pct : item.pctOfTotal)}%`,
-                      background: pct <= 80 ? color : undefined,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11.5,
+                      color: 'var(--ink-muted)',
+                      marginTop: 6,
                     }}
-                  />
+                  >
+                    <span>{item.txCount} lançamento(s)</span>
+                    <span>
+                      {item.budgetLimit > 0
+                        ? `Meta: ${formatMoney(item.budgetLimit, primaryCurrency)} (${pct.toFixed(0)}%)`
+                        : `${item.pctOfTotal.toFixed(1)}% do total`}
+                    </span>
+                  </div>
                 </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontSize: 11.5,
-                    color: 'var(--ink-muted)',
-                    marginTop: 6,
-                  }}
-                >
-                  <span>{item.txCount} lançamento(s)</span>
-                  <span>
-                    {item.budgetLimit > 0
-                      ? `Meta: ${formatBRL(item.budgetLimit)} (${pct.toFixed(0)}%)`
-                      : `${item.pctOfTotal.toFixed(1)}% do total`}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

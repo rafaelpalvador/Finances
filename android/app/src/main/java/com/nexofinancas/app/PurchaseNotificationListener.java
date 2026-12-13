@@ -78,13 +78,21 @@ public class PurchaseNotificationListener extends NotificationListenerService {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         Set<String> allowed = prefs.getStringSet(KEY_ALLOWED_PACKAGES, null);
         if (allowed == null || allowed.isEmpty()) {
-            // Allow-list padrão inicial de bancos brasileiros
+            // Allow-list padrão inicial: Europa, Portugal, Polônia e Brasil
             Set<String> defaults = new HashSet<>();
+            defaults.add("com.revolut.revolut");
+            defaults.add("com.transferwise.android");
+            defaults.add("com.google.android.apps.walletnfcrel");
+            defaults.add("de.number26.android");
+            defaults.add("pt.sibs.android.mbway");
+            defaults.add("pt.millenniumbcp.mbcp");
+            defaults.add("pt.activobank.mobile");
+            defaults.add("pl.pkobp.iko");
+            defaults.add("pl.mbank");
+            defaults.add("pl.ing.mojeing");
             defaults.add("com.nu.production");
             defaults.add("com.itau");
             defaults.add("br.com.intermedium");
-            defaults.add("com.c6bank.app");
-            defaults.add("com.mercadopago.wallet");
             return defaults.contains(pkg);
         }
         return allowed.contains(pkg);

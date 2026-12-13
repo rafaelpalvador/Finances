@@ -1,4 +1,5 @@
-import { db } from '../db/database';
+import { db, getSettings } from '../db/database';
+import { convertCurrency, type CurrencyCode } from './currencyService';
 import type {
   CategorySplit,
   ExpenseCategory,
@@ -11,7 +12,7 @@ import { daysAgoISO, normalizeText, todayISO, uid } from '../utils/format';
 
 export interface ReconciliationCandidate {
   transaction: Transaction;
-  score: number; // 0 to 1
+  score: number;
   reasons: string[];
   amountDiff: number;
   dayDiff: number;
@@ -29,24 +30,37 @@ function tokenOverlap(a: string, b: string): number {
 }
 
 export async function findReconciliationMatches(
-  draft: Pick<ParsedReceiptDraft, 'storeName' | 'total' | 'purchaseDate'>,
+  draft: Pick<ParsedReceiptDraft, 'storeName' | 'total' | 'purchaseDate' | 'currency'>,
 ): Promise<ReconciliationCandidate[]> {
-  const allTx = await db.transactions.toArray();
+  const [allTx, settings] = await Promise.all([db.transactions.toArray(), getSettings()]);
   const candidates: ReconciliationCandidate[] = [];
 
   const receiptTime = new Date(`${draft.purchaseDate}T12:00:00`).getTime();
+  const receiptInEur = convertCurrency(
+    draft.total,
+    draft.currency,
+    'EUR',
+    settings.exchangeRatesToEur,
+  );
 
   for (const tx of allTx) {
-    // Only match expenses that don't already have a receipt linked
     if (tx.type !== 'expense' || tx.receiptId) continue;
 
     const txTime = new Date(`${tx.date}T12:00:00`).getTime();
     const dayDiff = Math.round(Math.abs(receiptTime - txTime) / 86400000);
     if (dayDiff > 5) continue;
 
-    const amountDiff = Math.abs(tx.amount - draft.total);
-    const amountRatio = draft.total > 0 ? amountDiff / draft.total : 1;
-    if (amountDiff > 10 && amountRatio > 0.08) continue;
+    const txCur = tx.currency ?? settings.primaryCurrency;
+    const sameCurrency = txCur === draft.currency;
+    const txInEur = convertCurrency(tx.amount, txCur, 'EUR', settings.exchangeRatesToEur);
+
+    const amountDiff = sameCurrency
+      ? Math.abs(tx.amount - draft.total)
+      : Math.abs(txInEur - receiptInEur);
+    const refAmount = sameCurrency ? draft.total : receiptInEur;
+    const amountRatio = refAmount > 0 ? amountDiff / refAmount : 1;
+
+    if (amountDiff > 4 && amountRatio > 0.08) continue;
 
     const nameSim = tokenOverlap(tx.merchant, draft.storeName);
 
@@ -55,10 +69,16 @@ export async function findReconciliationMatches(
 
     if (amountDiff < 0.05) {
       score += 0.55;
-      reasons.push('Valor idêntico ao da notificação');
-    } else if (amountDiff <= 2.0) {
-      score += 0.35;
-      reasons.push(`Diferença mínima de R$ ${amountDiff.toFixed(2)}`);
+      reasons.push(
+        sameCurrency ? 'Valor e moeda idênticos à notificação' : 'Valor equivalente após câmbio',
+      );
+    } else if (amountRatio <= 0.04) {
+      score += 0.4;
+      reasons.push(
+        sameCurrency
+          ? `Diferença mínima de ${amountDiff.toFixed(2)} ${draft.currency}`
+          : 'Valor compatível entre moedas (taxa de câmbio)',
+      );
     } else {
       score += 0.15;
     }
@@ -118,15 +138,18 @@ export async function saveReceiptWithItems(params: {
   accountId: string;
   reconcileWithTransactionId?: string;
 }): Promise<{ receipt: Receipt; transaction: Transaction }> {
+  const settings = await getSettings();
   const receiptId = uid('rec');
   const nowIso = new Date().toISOString();
   const splits = computeSplitsFromItems(params.draft.items);
   const dominantCategory: ExpenseCategory = splits[0]?.category ?? 'Alimentação & Mercado';
+  const currency: CurrencyCode = params.draft.currency ?? settings.primaryCurrency ?? 'EUR';
 
   const itemsToSave: ReceiptItem[] = params.draft.items.map((it) => ({
     ...it,
     id: uid('ri'),
     receiptId,
+    currency,
     storeName: params.draft.storeName,
     purchaseDate: params.draft.purchaseDate,
   }));
@@ -142,21 +165,23 @@ export async function saveReceiptWithItems(params: {
       ...existing,
       merchant: params.draft.storeName || existing.merchant,
       amount: params.draft.total,
+      currency,
       date: params.draft.purchaseDate,
       category: dominantCategory,
       origin: 'merged',
       status: 'confirmed',
       receiptId,
       categorySplits: splits.length > 1 ? splits : undefined,
-      description: `Notificação vinculada à NF-e (${itemsToSave.length} produtos extraídos)`,
+      description: `Notificação vinculada à fatura/recibo (${itemsToSave.length} produtos em ${currency})`,
     };
   } else {
     transaction = {
       id: uid('tx'),
       type: 'expense',
       amount: params.draft.total,
+      currency,
       merchant: params.draft.storeName,
-      description: `Nota Fiscal com ${itemsToSave.length} produto(s) extraído(s)`,
+      description: `Fatura/NF com ${itemsToSave.length} produto(s) extraído(s)`,
       date: params.draft.purchaseDate,
       time: params.draft.purchaseTime,
       category: dominantCategory,
@@ -176,6 +201,7 @@ export async function saveReceiptWithItems(params: {
     purchaseDate: params.draft.purchaseDate,
     purchaseTime: params.draft.purchaseTime,
     paymentMethod: params.draft.paymentMethod,
+    currency,
     subtotal: params.draft.subtotal,
     discount: params.draft.discount,
     total: params.draft.total,
@@ -198,18 +224,23 @@ export async function saveReceiptWithItems(params: {
       }
       await db.transactions.put(transaction);
 
-      // Update account balance only if it's a brand new transaction (not reconciled!)
       if (!params.reconcileWithTransactionId) {
         const acc = await db.accounts.get(params.accountId);
         if (acc) {
-          const delta = acc.type === 'credit_card' ? params.draft.total : -params.draft.total;
+          const amountInAccCurrency = convertCurrency(
+            params.draft.total,
+            currency,
+            acc.currency ?? settings.primaryCurrency,
+            settings.exchangeRatesToEur,
+          );
+          const delta =
+            acc.type === 'credit_card' ? amountInAccCurrency : -amountInAccCurrency;
           await db.accounts.update(params.accountId, {
             balance: Number((acc.balance + delta).toFixed(2)),
           });
         }
       }
 
-      // Teach product categories for future scans
       for (const item of itemsToSave) {
         const key = normalizeText(item.normalizedName);
         if (key.length >= 3) {
@@ -230,11 +261,21 @@ export async function saveReceiptWithItems(params: {
 
 export function parseNfceQrCodeString(rawQr: string): {
   accessKey?: string;
-  uf?: string;
   cnpj?: string;
+  currency?: CurrencyCode;
   url?: string;
 } {
   const clean = rawQr.trim();
+  // Portugal AT QR Code (ex: A:500829993*...*O:38.60*...)
+  if (clean.includes('A:') && clean.includes('*')) {
+    const nifMatch = clean.match(/A:(\d{9})/);
+    return {
+      cnpj: nifMatch ? `PT${nifMatch[1]}` : undefined,
+      accessKey: clean.slice(0, 44),
+      currency: 'EUR',
+    };
+  }
+  // Brazil NFC-e 44-digit access key
   const keyMatch = clean.match(/(\d{44})/);
   const accessKey = keyMatch?.[1];
   let cnpj: string | undefined;
@@ -245,158 +286,133 @@ export function parseNfceQrCodeString(rawQr: string): {
   return {
     accessKey,
     cnpj,
+    currency: accessKey ? 'BRL' : undefined,
     url: clean.startsWith('http') ? clean : undefined,
   };
 }
 
 export const DEMO_RECEIPT_PRESETS: { label: string; draft: ParsedReceiptDraft }[] = [
   {
-    label: 'NF Pão de Açúcar — R$ 187,40 (Faz Match com Notificação Pendente!)',
+    label: '🇵🇹 Fatura Continente — € 38,60 (Match c/ Notif. Revolut)',
     draft: {
-      storeName: 'Pão de Açúcar',
-      cnpj: '47.508.411/0042-18',
+      storeName: 'Continente Modelo',
+      cnpj: 'PT500100144',
       purchaseDate: daysAgoISO(1),
       purchaseTime: '19:13',
-      paymentMethod: 'Cartão Crédito Nubank',
-      subtotal: 192.4,
-      discount: 5.0,
-      total: 187.4,
-      accessKey: '35261247508411004218650040000918271001928374',
+      paymentMethod: 'Revolut Visa',
+      currency: 'EUR',
+      subtotal: 40.6,
+      discount: 2.0,
+      total: 38.6,
       extractionEngine: 'demo_ocr',
       items: [
         {
-          rawName: 'CAFE PILAO TRAD 500G',
-          normalizedName: 'Café Pilão Tradicional 500g',
-          brand: 'Pilão',
-          quantity: 1,
+          rawName: 'CAFE DELTA Q MOIDO 250G',
+          normalizedName: 'Café Torrado 250g',
+          brand: 'Delta',
+          quantity: 2,
           unit: 'UN',
-          unitPrice: 26.5,
+          unitPrice: 4.5,
           discount: 0,
-          totalPrice: 26.5,
+          totalPrice: 9.0,
           category: 'Alimentação & Mercado',
         },
         {
-          rawName: 'AZEITE GALLO EXT VIRG 500ML',
-          normalizedName: 'Azeite Gallo Extra Virgem 500ml',
-          brand: 'Gallo',
+          rawName: 'AZEITE VIRGEM EXTRA 750ML',
+          normalizedName: 'Azeite Extra Virgem 750ml',
           quantity: 1,
           unit: 'UN',
-          unitPrice: 48.9,
-          discount: 5.0,
-          totalPrice: 43.9,
+          unitPrice: 9.8,
+          discount: 1.0,
+          totalPrice: 8.8,
           category: 'Alimentação & Mercado',
         },
         {
-          rawName: 'QUEIJO MUSSARELA FAT KG',
-          normalizedName: 'Queijo Mussarela Fatiado',
-          quantity: 0.5,
+          rawName: 'PEITO FRANGO KG',
+          normalizedName: 'Peito de Frango',
+          quantity: 1.5,
           unit: 'KG',
-          unitPrice: 58.0,
+          unitPrice: 6.6,
           discount: 0,
-          totalPrice: 29.0,
+          totalPrice: 9.9,
           category: 'Alimentação & Mercado',
         },
         {
-          rawName: 'DETERGENTE YPE NEUTRO 500ML',
-          normalizedName: 'Detergente Ypê Neutro 500ml',
-          brand: 'Ypê',
-          quantity: 4,
-          unit: 'UN',
-          unitPrice: 3.25,
-          discount: 0,
-          totalPrice: 13.0,
-          category: 'Casa & Limpeza',
-        },
-        {
-          rawName: 'AMACIANTE DOWNY BRISA 1.5L',
-          normalizedName: 'Amaciante Downy 1.5L',
-          brand: 'Downy',
+          rawName: 'AMACIADOR ROUPA COMFORT',
+          normalizedName: 'Amaciante Roupa 1.5L',
           quantity: 1,
           unit: 'UN',
-          unitPrice: 31.5,
-          discount: 0,
-          totalPrice: 31.5,
+          unitPrice: 6.4,
+          discount: 1.0,
+          totalPrice: 5.4,
           category: 'Casa & Limpeza',
         },
         {
-          rawName: 'PETISCO PEDIGREE DENTASTIX',
-          normalizedName: 'Petisco Pedigree Dentastix',
-          brand: 'Pedigree',
+          rawName: 'RACAO CAES CONTINENTE 2KG',
+          normalizedName: 'Ração Cães 2kg',
           quantity: 1,
           unit: 'PCT',
-          unitPrice: 24.5,
+          unitPrice: 5.5,
           discount: 0,
-          totalPrice: 24.5,
+          totalPrice: 5.5,
           category: 'Pet',
-        },
-        {
-          rawName: 'DIPIRONA 1G 10 COMP',
-          normalizedName: 'Dipirona 1g 10 Comprimidos',
-          quantity: 1,
-          unit: 'UN',
-          unitPrice: 19.0,
-          discount: 0,
-          totalPrice: 19.0,
-          category: 'Saúde & Farmácia',
         },
       ],
     },
   },
   {
-    label: 'NF Supermercado Sonda — R$ 143,70 (Combina c/ Simulador Nubank)',
+    label: '🇵🇱 Paragon Biedronka — 112,40 zł (Match c/ Simulador BLIK)',
     draft: {
-      storeName: 'Supermercado Sonda',
-      cnpj: '01.937.635/0015-20',
+      storeName: 'Biedronka Warszawa',
+      cnpj: 'PL7791011327',
       purchaseDate: todayISO(),
       purchaseTime: new Date().toTimeString().slice(0, 5),
-      paymentMethod: 'Cartão Crédito',
-      subtotal: 143.7,
+      paymentMethod: 'BLIK / PKO BP',
+      currency: 'PLN',
+      subtotal: 112.4,
       discount: 0,
-      total: 143.7,
+      total: 112.4,
       extractionEngine: 'demo_ocr',
       items: [
         {
-          rawName: 'LEITE UHT INT ITALAC 1L',
-          normalizedName: 'Leite Integral Italac 1L',
-          brand: 'Italac',
+          rawName: 'KAWA JACOBS 250G',
+          normalizedName: 'Café Torrado 250g',
+          brand: 'Jacobs',
+          quantity: 2,
+          unit: 'UN',
+          unitPrice: 17.5,
+          discount: 0,
+          totalPrice: 35.0,
+          category: 'Alimentação & Mercado',
+        },
+        {
+          rawName: 'MLEKO UHT 1L',
+          normalizedName: 'Leite 1L',
           quantity: 6,
           unit: 'UN',
-          unitPrice: 5.2,
+          unitPrice: 3.6,
           discount: 0,
-          totalPrice: 31.2,
+          totalPrice: 21.6,
           category: 'Alimentação & Mercado',
         },
         {
-          rawName: 'ARROZ TIPO 1 CAMIL 5KG',
-          normalizedName: 'Arroz Branco Camil 5kg',
-          brand: 'Camil',
+          rawName: 'FILET Z KURCZAKA KG',
+          normalizedName: 'Peito de Frango',
+          quantity: 1.6,
+          unit: 'KG',
+          unitPrice: 24.5,
+          discount: 0,
+          totalPrice: 39.2,
+          category: 'Alimentação & Mercado',
+        },
+        {
+          rawName: 'PAPIER TOALETOWY 12SZT',
+          normalizedName: 'Papel Higiênico 12un',
           quantity: 1,
           unit: 'PCT',
-          unitPrice: 30.9,
+          unitPrice: 16.6,
           discount: 0,
-          totalPrice: 30.9,
-          category: 'Alimentação & Mercado',
-        },
-        {
-          rawName: 'PEITO FRANGO SADIA KG',
-          normalizedName: 'Peito de Frango Sadia',
-          brand: 'Sadia',
-          quantity: 2,
-          unit: 'KG',
-          unitPrice: 21.9,
-          discount: 0,
-          totalPrice: 43.8,
-          category: 'Alimentação & Mercado',
-        },
-        {
-          rawName: 'SABAO LIQ OMO 3L',
-          normalizedName: 'Sabão Líquido Omo 3L',
-          brand: 'Omo',
-          quantity: 1,
-          unit: 'UN',
-          unitPrice: 37.8,
-          discount: 0,
-          totalPrice: 37.8,
+          totalPrice: 16.6,
           category: 'Casa & Limpeza',
         },
       ],

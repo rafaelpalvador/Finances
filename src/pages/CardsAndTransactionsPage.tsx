@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertTriangle,
@@ -12,6 +12,13 @@ import {
 import { db } from '../db/database';
 import { computeInstallmentProjections } from '../services/analyticsService';
 import {
+  convertCurrency,
+  DEFAULT_EUR_RATES,
+  formatMoney,
+  SUPPORTED_CURRENCIES,
+  type CurrencyCode,
+} from '../services/currencyService';
+import {
   ALL_CATEGORIES,
   CATEGORY_COLORS,
   EXPENSE_CATEGORIES,
@@ -19,7 +26,7 @@ import {
   type SubscriptionItem,
   type Transaction,
 } from '../types/finance';
-import { formatBRL, formatDateBR, todayISO, uid } from '../utils/format';
+import { formatDateBR, todayISO, uid } from '../utils/format';
 
 interface CardsAndTransactionsPageProps {
   onNotify: (msg: string) => void;
@@ -28,31 +35,52 @@ interface CardsAndTransactionsPageProps {
 type InnerTab = 'transactions' | 'cards' | 'subscriptions';
 
 export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageProps) {
-  const [tab, setTab] = useState<InnerTab>('transactions');
-  const [search, setSearch] = useState('');
-  const [originFilter, setOriginFilter] = useState<string>('all');
-  const [showNewTx, setShowNewTx] = useState(false);
-
-  // Manual quick entry state
-  const [merchant, setMerchant] = useState('');
-  const [amount, setAmount] = useState('');
-  const [type, setType] = useState<'expense' | 'income'>('expense');
-  const [category, setCategory] = useState<ExpenseCategory>('Alimentação & Mercado');
-  const [accountId, setAccountId] = useState('acc_nubank_cc');
-  const [date, setDate] = useState(todayISO());
-  const [installments, setInstallments] = useState(1);
-
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const transactions =
     useLiveQuery(() => db.transactions.orderBy('date').reverse().toArray(), []) ?? [];
   const subscriptions = useLiveQuery(() => db.subscriptions.toArray(), []) ?? [];
+  const settings = useLiveQuery(() => db.settings.get('default'));
+
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
+  const eurRates = settings?.exchangeRatesToEur ?? DEFAULT_EUR_RATES;
+
+  const [tab, setTab] = useState<InnerTab>('transactions');
+  const [search, setSearch] = useState('');
+  const [originFilter, setOriginFilter] = useState<string>('all');
+  const [currencyFilter, setCurrencyFilter] = useState<string>('all');
+  const [showNewTx, setShowNewTx] = useState(false);
+
+  const [merchant, setMerchant] = useState('');
+  const [amount, setAmount] = useState('');
+  const [txCurrency, setTxCurrency] = useState<CurrencyCode>(primaryCurrency);
+  const [type, setType] = useState<'expense' | 'income'>('expense');
+  const [category, setCategory] = useState<ExpenseCategory>('Alimentação & Mercado');
+  const [accountId, setAccountId] = useState('');
+  const [date, setDate] = useState(todayISO());
+  const [installments, setInstallments] = useState(1);
+
+  useEffect(() => {
+    if (accounts.length > 0 && !accounts.some((a) => a.id === accountId)) {
+      setAccountId(accounts[0].id);
+      setTxCurrency(accounts[0].currency ?? primaryCurrency);
+    }
+  }, [accounts, accountId, primaryCurrency]);
 
   const accountMap = new Map(accounts.map((a) => [a.id, a]));
   const creditCards = accounts.filter((a) => a.type === 'credit_card');
-  const projections = computeInstallmentProjections(transactions, accounts, 5);
+  const projections = computeInstallmentProjections(
+    transactions,
+    accounts,
+    primaryCurrency,
+    eurRates,
+    5,
+  );
 
   const filteredTransactions = transactions.filter((tx) => {
     if (originFilter !== 'all' && tx.origin !== originFilter) return false;
+    if (currencyFilter !== 'all' && (tx.currency ?? primaryCurrency) !== currencyFilter) {
+      return false;
+    }
     if (search.trim()) {
       const q = search.toLowerCase();
       return (
@@ -65,10 +93,12 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
   });
 
   const activeSubs = subscriptions.filter((s) => s.active);
-  const monthlySubTotal = activeSubs.reduce(
-    (s, sub) => s + (sub.billingCycle === 'monthly' ? sub.amount : sub.amount / 12),
-    0,
-  );
+  const monthlySubTotal = activeSubs.reduce((s, sub) => {
+    const monthlyOrig = sub.billingCycle === 'monthly' ? sub.amount : sub.amount / 12;
+    return (
+      s + convertCurrency(monthlyOrig, sub.currency ?? primaryCurrency, primaryCurrency, eurRates)
+    );
+  }, 0);
 
   async function handleAddTransaction(e: React.FormEvent) {
     e.preventDefault();
@@ -78,14 +108,16 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
       return;
     }
 
+    const targetAccountId = accountId || accounts[0]?.id || 'acc_revolut_eur';
     const tx: Transaction = {
       id: uid('tx'),
       type,
       amount: numeric,
+      currency: txCurrency,
       merchant: merchant.trim(),
       date,
       category: type === 'income' ? 'Salário & Receitas' : category,
-      accountId: accountId || accounts[0]?.id || 'acc_inter_checking',
+      accountId: targetAccountId,
       status: 'confirmed',
       origin: 'manual',
       installmentCurrent: installments > 1 ? 1 : undefined,
@@ -95,16 +127,22 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
 
     await db.transaction('rw', [db.transactions, db.accounts], async () => {
       await db.transactions.put(tx);
-      const acc = await db.accounts.get(tx.accountId);
+      const acc = await db.accounts.get(targetAccountId);
       if (acc) {
+        const convertedForAcc = convertCurrency(
+          numeric,
+          txCurrency,
+          acc.currency ?? primaryCurrency,
+          eurRates,
+        );
         const delta =
           acc.type === 'credit_card'
             ? type === 'expense'
-              ? numeric
-              : -numeric
+              ? convertedForAcc
+              : -convertedForAcc
             : type === 'expense'
-              ? -numeric
-              : numeric;
+              ? -convertedForAcc
+              : convertedForAcc;
         await db.accounts.update(acc.id, { balance: Number((acc.balance + delta).toFixed(2)) });
       }
     });
@@ -113,7 +151,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
     setAmount('');
     setInstallments(1);
     setShowNewTx(false);
-    onNotify('Lançamento registrado com sucesso.');
+    onNotify(`Lançamento de ${formatMoney(numeric, txCurrency)} salvo.`);
   }
 
   async function deleteTransaction(tx: Transaction) {
@@ -132,8 +170,8 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
         <div>
           <h1 className="page-title">Cartões, Extrato & Assinaturas</h1>
           <p className="page-subtitle">
-            Gestão de faturas e parcelas brasileiras (Mobills), extrato unificado e Radar de
-            Assinaturas (Rocket Money).
+            Lançamentos multi-moeda (original + convertido em {primaryCurrency}), faturas de cartões
+            e Radar de Assinaturas.
           </p>
         </div>
         <div className="header-actions">
@@ -173,7 +211,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
 
       {showNewTx && (
         <form onSubmit={handleAddTransaction} className="surface stack-sm">
-          <h2 className="surface-title">Lançamento Manual Rápido</h2>
+          <h2 className="surface-title">Lançamento Manual Multi-Moeda</h2>
           <div className="grid-3">
             <label className="field">
               <span className="field-label">Tipo</span>
@@ -190,22 +228,38 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
               <span className="field-label">Estabelecimento / Descrição</span>
               <input
                 className="input"
-                placeholder="Ex: Mercado, Freelance, Farmácia"
+                placeholder="Ex: Pingo Doce, Biedronka, Salário"
                 value={merchant}
                 onChange={(e) => setMerchant(e.target.value)}
                 required
               />
             </label>
-            <label className="field">
-              <span className="field-label">Valor da Parcela / Total (R$)</span>
-              <input
-                className="input mono"
-                placeholder="0,00"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                required
-              />
-            </label>
+            <div className="grid-2" style={{ gap: 8 }}>
+              <label className="field">
+                <span className="field-label">Valor</span>
+                <input
+                  className="input mono"
+                  placeholder="0,00"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Moeda</span>
+                <select
+                  className="select"
+                  value={txCurrency}
+                  onChange={(e) => setTxCurrency(e.target.value as CurrencyCode)}
+                >
+                  {SUPPORTED_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.flag} {c.code}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <label className="field">
               <span className="field-label">Categoria</span>
               <select
@@ -225,11 +279,16 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
               <select
                 className="select"
                 value={accountId}
-                onChange={(e) => setAccountId(e.target.value)}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setAccountId(id);
+                  const chosen = accountMap.get(id);
+                  if (chosen?.currency) setTxCurrency(chosen.currency);
+                }}
               >
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.name}
+                    {a.name} ({a.currency})
                   </option>
                 ))}
               </select>
@@ -268,11 +327,11 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
         </form>
       )}
 
-      {/* TAB 1: Unified Ledger */}
+      {/* TAB 1: Unified Multi-Currency Ledger */}
       {tab === 'transactions' && (
         <section className="surface stack-sm">
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
+            <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
               <Search
                 size={15}
                 style={{
@@ -286,7 +345,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
               <input
                 className="input"
                 style={{ paddingLeft: 34 }}
-                placeholder="Buscar por estabelecimento, categoria ou observação..."
+                placeholder="Buscar por estabelecimento, categoria..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -294,13 +353,26 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
             <select
               className="select"
               style={{ width: 'auto' }}
+              value={currencyFilter}
+              onChange={(e) => setCurrencyFilter(e.target.value)}
+            >
+              <option value="all">Todas as moedas</option>
+              {SUPPORTED_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.flag} {c.code}
+                </option>
+              ))}
+            </select>
+            <select
+              className="select"
+              style={{ width: 'auto' }}
               value={originFilter}
               onChange={(e) => setOriginFilter(e.target.value)}
             >
               <option value="all">Todas as origens</option>
-              <option value="merged">Notificação + NF (Vinculada)</option>
+              <option value="merged">Notificação + Fatura</option>
               <option value="notification">Apenas Notificação</option>
-              <option value="receipt">Apenas Nota Fiscal</option>
+              <option value="receipt">Apenas Fatura</option>
               <option value="manual">Manual</option>
             </select>
           </div>
@@ -320,6 +392,8 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
               <tbody>
                 {filteredTransactions.map((tx) => {
                   const acc = accountMap.get(tx.accountId);
+                  const txCur = tx.currency ?? primaryCurrency;
+                  const converted = convertCurrency(tx.amount, txCur, primaryCurrency, eurRates);
                   return (
                     <tr key={tx.id}>
                       <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
@@ -328,6 +402,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                       <td>
                         <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           {tx.merchant}
+                          <span className="tag">{txCur}</span>
                           {tx.installmentTotal && tx.installmentTotal > 1 && (
                             <span className="tag tag-info">
                               {tx.installmentCurrent}/{tx.installmentTotal}x
@@ -352,7 +427,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                                   borderRadius: 4,
                                 }}
                               >
-                                {sp.category}: {formatBRL(sp.amount)} ({sp.itemCount}{' '}
+                                {sp.category}: {formatMoney(sp.amount, txCur)} ({sp.itemCount}{' '}
                                 {sp.itemCount === 1 ? 'item' : 'itens'})
                               </span>
                             ))}
@@ -363,11 +438,11 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                       <td>
                         {tx.origin === 'merged' && (
                           <span className="tag tag-brand">
-                            <ReceiptText size={11} /> Notif + NF
+                            <ReceiptText size={11} /> Notif + Fatura
                           </span>
                         )}
                         {tx.origin === 'notification' && <span className="tag tag-info">Notificação</span>}
-                        {tx.origin === 'receipt' && <span className="tag tag-brand">Nota Fiscal</span>}
+                        {tx.origin === 'receipt' && <span className="tag tag-brand">Fatura</span>}
                         {tx.origin === 'manual' && <span className="tag">Manual</span>}
                       </td>
                       <td
@@ -380,8 +455,15 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                               : 'var(--ink-primary)',
                         }}
                       >
-                        {tx.type === 'income' || tx.type === 'refund' ? '+' : '-'}
-                        {formatBRL(tx.amount)}
+                        <div>
+                          {tx.type === 'income' || tx.type === 'refund' ? '+' : '-'}
+                          {formatMoney(tx.amount, txCur)}
+                        </div>
+                        {txCur !== primaryCurrency && (
+                          <div style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--ink-muted)' }}>
+                            ≈ {formatMoney(converted, primaryCurrency)}
+                          </div>
+                        )}
                       </td>
                       <td className="text-right">
                         <button
@@ -402,11 +484,12 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
         </section>
       )}
 
-      {/* TAB 2: Credit Cards & Installment Projections (BR style) */}
+      {/* TAB 2: Multi-Currency Credit Cards & Installments */}
       {tab === 'cards' && (
         <div className="stack-md">
           <div className="grid-2">
             {creditCards.map((card) => {
+              const cardCur = card.currency ?? primaryCurrency;
               const limit = card.creditLimit ?? 1;
               const usagePct = Math.min(100, (card.balance / limit) * 100);
               const available = Math.max(0, limit - card.balance);
@@ -417,6 +500,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <CreditCard size={18} color="var(--brand)" />
                         <h3 className="surface-title">{card.name}</h3>
+                        <span className="tag tag-info">{cardCur}</span>
                       </div>
                       <p className="surface-caption">
                         Final {card.last4 ?? '••••'} · Fecha dia {card.closingDay ?? 25} · Vence dia{' '}
@@ -428,13 +512,22 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 6 }}>
                     <div>
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Fatura Atual Aberta</div>
-                      <div className="kpi-value">{formatBRL(card.balance)}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Fatura Aberta ({cardCur})</div>
+                      <div className="kpi-value">{formatMoney(card.balance, cardCur)}</div>
+                      {cardCur !== primaryCurrency && (
+                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                          ≈{' '}
+                          {formatMoney(
+                            convertCurrency(card.balance, cardCur, primaryCurrency, eurRates),
+                            primaryCurrency,
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div style={{ textAlign: 'right' }}>
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Limite Disponível</div>
                       <div className="mono" style={{ fontWeight: 600, color: 'var(--brand)' }}>
-                        {formatBRL(available)}
+                        {formatMoney(available, cardCur)}
                       </div>
                     </div>
                   </div>
@@ -453,9 +546,11 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
           <section className="surface">
             <div className="surface-header">
               <div>
-                <h2 className="surface-title">Projeção de Compras Parceladas (Próximos 5 Meses)</h2>
+                <h2 className="surface-title">
+                  Projeção de Compras Parceladas ({primaryCurrency})
+                </h2>
                 <p className="surface-caption">
-                  Visualize o valor já comprometido nas próximas faturas com parcelas ativas.
+                  Parcelas em qualquer moeda convertidas automaticamente para {primaryCurrency}.
                 </p>
               </div>
             </div>
@@ -466,7 +561,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <strong>{p.monthLabel}</strong>
                     <span className="mono" style={{ fontWeight: 700 }}>
-                      {formatBRL(p.total)}
+                      {formatMoney(p.total, primaryCurrency)}
                     </span>
                   </div>
                   <div className="stack-sm" style={{ gap: 6 }}>
@@ -483,10 +578,12 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                             color: 'var(--ink-secondary)',
                           }}
                         >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '68%' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '64%' }}>
                             {it.merchant} ({it.installmentLabel})
                           </span>
-                          <span className="mono">{formatBRL(it.amount)}</span>
+                          <span className="mono">
+                            {formatMoney(it.originalAmount, it.originalCurrency)}
+                          </span>
                         </div>
                       ))
                     )}
@@ -498,26 +595,26 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
         </div>
       )}
 
-      {/* TAB 3: Subscription Radar (Rocket Money inspired) */}
+      {/* TAB 3: Multi-Currency Subscriptions Radar */}
       {tab === 'subscriptions' && (
         <div className="stack-md">
           <div className="grid-3">
             <div className="kpi-card">
-              <div className="kpi-label">Custo Mensal em Assinaturas</div>
-              <div className="kpi-value">{formatBRL(monthlySubTotal)}</div>
+              <div className="kpi-label">Custo Mensal ({primaryCurrency})</div>
+              <div className="kpi-value">{formatMoney(monthlySubTotal, primaryCurrency)}</div>
               <div className="kpi-meta">{activeSubs.length} serviços recorrentes ativos</div>
             </div>
             <div className="kpi-card">
               <div className="kpi-label">Impacto Anual Projetado</div>
-              <div className="kpi-value">{formatBRL(monthlySubTotal * 12)}</div>
-              <div className="kpi-meta">Total em 12 meses se todas permanecerem ativas</div>
+              <div className="kpi-value">{formatMoney(monthlySubTotal * 12, primaryCurrency)}</div>
+              <div className="kpi-meta">Total em 12 meses convertido para {primaryCurrency}</div>
             </div>
             <div className="kpi-card">
-              <div className="kpi-label">Alertas de Reajuste Detectados</div>
+              <div className="kpi-label">Alertas de Reajuste</div>
               <div className="kpi-value kpi-warning">
                 {activeSubs.filter((s) => s.previousAmount && s.amount > s.previousAmount).length}
               </div>
-              <div className="kpi-meta">Serviços que ficaram mais caros recentemente</div>
+              <div className="kpi-meta">Serviços que ficaram mais caros</div>
             </div>
           </div>
 
@@ -526,13 +623,14 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
               <div>
                 <h2 className="surface-title">Radar de Assinaturas & Recorrências</h2>
                 <p className="surface-caption">
-                  Acompanhe renovações automáticas e aumentos silenciosos de preço.
+                  Acompanhe assinaturas em Euro, Złoty, Real ou Dólar num único lugar.
                 </p>
               </div>
             </div>
 
             <div className="row-list">
               {subscriptions.map((sub) => {
+                const subCur = sub.currency ?? primaryCurrency;
                 const hiked = sub.previousAmount && sub.amount > sub.previousAmount;
                 const hikePct =
                   hiked && sub.previousAmount
@@ -545,35 +643,39 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <Repeat size={15} color="var(--brand)" />
                         <strong style={{ fontSize: 14 }}>{sub.name}</strong>
+                        <span className="tag">{subCur}</span>
                         {hiked && (
                           <span className="tag tag-expense">
-                            <AlertTriangle size={11} /> Subiu +{hikePct.toFixed(1)}% (era{' '}
-                            {formatBRL(sub.previousAmount!)})
+                            <AlertTriangle size={11} /> Subiu +{hikePct.toFixed(1)}%
                           </span>
                         )}
-                        {!sub.active && <span className="tag">Cancelada</span>}
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
-                        Próxima cobrança: {formatDateBR(sub.nextBillingDate)} · {acc?.name ?? 'Conta'} ·{' '}
-                        {sub.category}
+                        Próxima cobrança: {formatDateBR(sub.nextBillingDate)} · {acc?.name ?? 'Conta'}
                       </div>
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
                       <div style={{ textAlign: 'right' }}>
                         <div className="mono" style={{ fontWeight: 700, fontSize: 14.5 }}>
-                          {formatBRL(sub.amount)}
+                          {formatMoney(sub.amount, subCur)}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                          /{sub.billingCycle === 'monthly' ? 'mês' : 'ano'}
-                        </div>
+                        {subCur !== primaryCurrency && (
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                            ≈{' '}
+                            {formatMoney(
+                              convertCurrency(sub.amount, subCur, primaryCurrency, eurRates),
+                              primaryCurrency,
+                            )}
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"
                         className={`btn btn-sm ${sub.active ? 'btn-secondary' : 'btn-primary'}`}
                         onClick={() => void toggleSubscription(sub)}
                       >
-                        {sub.active ? 'Marcar cancelada' : 'Reativar'}
+                        {sub.active ? 'Cancelar' : 'Reativar'}
                       </button>
                     </div>
                   </div>

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Layout, type NavTab } from './components/Layout';
-import { db, updateSettings } from './db/database';
+import { db, getSettings, updateSettings } from './db/database';
 import { ensureSeeded } from './db/seed';
+import { fetchLiveEcbRates, type CurrencyCode } from './services/currencyService';
 import { startNativeNotificationListener } from './services/notificationBridge';
 import { DashboardPage } from './pages/DashboardPage';
 import { NotificationsPage } from './pages/NotificationsPage';
@@ -11,6 +12,7 @@ import { InflationPage } from './pages/InflationPage';
 import { CardsAndTransactionsPage } from './pages/CardsAndTransactionsPage';
 import { GoogleAiPage } from './pages/GoogleAiPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { todayISO } from './utils/format';
 
 export function App() {
   const [ready, setReady] = useState(false);
@@ -40,6 +42,21 @@ export function App() {
     void (async () => {
       await ensureSeeded(false);
       setReady(true);
+
+      // Gentle background ECB exchange-rate refresh once per day (silent offline fallback)
+      try {
+        const s = await getSettings();
+        if (s.ratesUpdatedAt !== todayISO()) {
+          const live = await fetchLiveEcbRates();
+          await updateSettings({
+            exchangeRatesToEur: live.rates,
+            ratesUpdatedAt: live.date,
+          });
+        }
+      } catch {
+        // Offline or network restricted — bundled reference ECB rates remain active
+      }
+
       cleanupListener = await startNativeNotificationListener((count) => {
         notify(`${count} nova(s) notificação(ões) bancária(s) capturada(s) automaticamente.`);
       });
@@ -51,12 +68,19 @@ export function App() {
   }, [notify]);
 
   const theme = settings?.theme ?? 'light';
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
   async function toggleTheme() {
     await updateSettings({ theme: theme === 'light' ? 'dark' : 'light' });
+  }
+
+  async function handleChangeCurrency(currency: CurrencyCode) {
+    await updateSettings({ primaryCurrency: currency });
+    notify(`Moeda principal alterada para ${currency}. Todos os totais foram convertidos.`);
   }
 
   if (!ready) {
@@ -81,6 +105,8 @@ export function App() {
         onSelectTab={setActiveTab}
         pendingReviewCount={pendingReviewCount}
         geminiConnected={Boolean(settings?.geminiApiKey?.trim())}
+        primaryCurrency={primaryCurrency}
+        onChangeCurrency={(c) => void handleChangeCurrency(c)}
         theme={theme}
         onToggleTheme={() => void toggleTheme()}
       >

@@ -10,6 +10,10 @@ import {
   Sun,
   TrendingUp,
 } from 'lucide-react';
+import {
+  SUPPORTED_CURRENCIES,
+  type CurrencyCode,
+} from '../services/currencyService';
 
 export type NavTab =
   | 'dashboard'
@@ -25,6 +29,8 @@ interface LayoutProps {
   onSelectTab: (tab: NavTab) => void;
   pendingReviewCount: number;
   geminiConnected: boolean;
+  primaryCurrency: CurrencyCode;
+  onChangeCurrency: (currency: CurrencyCode) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   children: ReactNode;
@@ -33,7 +39,7 @@ interface LayoutProps {
 const NAV_ITEMS: { id: NavTab; label: string; shortLabel: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Visão Geral', shortLabel: 'Início', icon: LayoutDashboard },
   { id: 'notifications', label: 'Notificações', shortLabel: 'Alertas', icon: BellRing },
-  { id: 'receipts', label: 'Notas Fiscais', shortLabel: 'NF-e', icon: ReceiptText },
+  { id: 'receipts', label: 'Notas Fiscais', shortLabel: 'Faturas', icon: ReceiptText },
   { id: 'inflation', label: 'Inflação & Preços', shortLabel: 'Preços', icon: TrendingUp },
   { id: 'cards', label: 'Cartões & Gastos', shortLabel: 'Cartões', icon: CreditCard },
   { id: 'ai', label: 'Google AI (Gemini)', shortLabel: 'Gemini', icon: Sparkles },
@@ -44,6 +50,8 @@ export function Layout({
   onSelectTab,
   pendingReviewCount,
   geminiConnected,
+  primaryCurrency,
+  onChangeCurrency,
   theme,
   onToggleTheme,
   children,
@@ -58,8 +66,31 @@ export function Layout({
           </div>
           <div>
             <div className="brand-title">Nexo Finanças</div>
-            <div className="brand-subtitle">Local-first · Android & PWA</div>
+            <div className="brand-subtitle">Multi-moeda · Local-first</div>
           </div>
+        </div>
+
+        {/* Quick Primary Currency Switcher */}
+        <div style={{ padding: '0 8px 12px' }}>
+          <label className="field" style={{ gap: 4 }}>
+            <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--ink-muted)' }}>
+              Moeda Principal
+            </span>
+            <select
+              id="desktop-currency-select"
+              className="select"
+              style={{ padding: '6px 9px', fontSize: 12.5, fontWeight: 600 }}
+              value={primaryCurrency}
+              onChange={(e) => onChangeCurrency(e.target.value as CurrencyCode)}
+              aria-label="Selecionar moeda principal"
+            >
+              {SUPPORTED_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.flag} {c.code} ({c.symbol})
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <div className="nav-section-label">Gestão</div>
@@ -131,7 +162,7 @@ export function Layout({
         </div>
       </aside>
 
-      {/* Mobile Top Bar */}
+      {/* Mobile Top Bar with Quick Currency Switcher */}
       <header className="mobile-topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
           <div className="brand-mark" style={{ width: 30, height: 30, fontSize: 15 }}>
@@ -142,11 +173,25 @@ export function Layout({
               Nexo Finanças
             </div>
             <div className="brand-subtitle">
-              {geminiConnected ? 'Google Gemini ativo' : 'Modo local-first'}
+              {geminiConnected ? 'Gemini ativo' : 'Multi-moeda'}
             </div>
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <select
+            id="mobile-currency-select"
+            className="select"
+            style={{ width: 'auto', padding: '5px 8px', fontSize: 12, fontWeight: 700 }}
+            value={primaryCurrency}
+            onChange={(e) => onChangeCurrency(e.target.value as CurrencyCode)}
+            aria-label="Moeda principal"
+          >
+            {SUPPORTED_CURRENCIES.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.flag} {c.code}
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className="btn-icon"

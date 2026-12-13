@@ -1,3 +1,7 @@
+import type { CurrencyCode } from '../services/currencyService';
+
+export type { CurrencyCode };
+
 export type AccountType = 'checking' | 'credit_card' | 'wallet' | 'investment';
 
 export type TransactionType = 'expense' | 'income' | 'refund';
@@ -59,7 +63,8 @@ export interface Account {
   name: string;
   institution: string;
   type: AccountType;
-  balance: number; // for checking/wallet; for credit card represents current open bill
+  currency: CurrencyCode;
+  balance: number; // in account's native currency
   creditLimit?: number;
   closingDay?: number;
   dueDay?: number;
@@ -69,14 +74,15 @@ export interface Account {
 
 export interface CategorySplit {
   category: ExpenseCategory;
-  amount: number;
+  amount: number; // in transaction's currency
   itemCount: number;
 }
 
 export interface Transaction {
   id: string;
   type: TransactionType;
-  amount: number;
+  amount: number; // in transaction's original currency
+  currency: CurrencyCode;
   merchant: string;
   description?: string;
   date: string; // YYYY-MM-DD (actual purchase date)
@@ -107,6 +113,7 @@ export interface ReceiptItem {
   unitPrice: number;
   discount: number;
   totalPrice: number;
+  currency: CurrencyCode;
   category: ExpenseCategory;
   storeName: string;
   purchaseDate: string; // YYYY-MM-DD
@@ -115,10 +122,11 @@ export interface ReceiptItem {
 export interface Receipt {
   id: string;
   storeName: string;
-  cnpj?: string;
-  purchaseDate: string; // YYYY-MM-DD (actual NF date!)
+  cnpj?: string; // NIF (PT), NIP (PL), CNPJ (BR), VAT ID
+  purchaseDate: string; // YYYY-MM-DD (actual receipt date)
   purchaseTime?: string;
   paymentMethod?: string;
+  currency: CurrencyCode;
   subtotal: number;
   discount: number;
   total: number;
@@ -135,8 +143,10 @@ export interface NotificationRule {
   id: string;
   appName: string;
   packageName: string;
+  region?: 'EU' | 'PT' | 'PL' | 'BR';
   enabled: boolean;
   defaultAccountId: string;
+  defaultCurrency?: CurrencyCode;
   autoApproveThreshold: number; // 0 to 1
 }
 
@@ -150,6 +160,7 @@ export interface RawNotification {
   status: 'parsed' | 'ignored_marketing' | 'duplicate' | 'needs_ai' | 'error';
   parserUsed: 'local_regex' | 'gemini_ai' | 'none';
   parsedAmount?: number;
+  parsedCurrency?: CurrencyCode;
   parsedMerchant?: string;
   transactionId?: string;
   confidence?: number;
@@ -158,7 +169,7 @@ export interface RawNotification {
 
 export interface CategoryLearning {
   id: string;
-  keyword: string; // normalized lowercase token (merchant or product)
+  keyword: string;
   scope: 'merchant' | 'product';
   category: ExpenseCategory;
   updatedAt: string;
@@ -169,6 +180,7 @@ export interface SubscriptionItem {
   name: string;
   merchantPattern: string;
   amount: number;
+  currency: CurrencyCode;
   previousAmount?: number;
   billingCycle: 'monthly' | 'yearly';
   nextBillingDate: string; // YYYY-MM-DD
@@ -180,7 +192,7 @@ export interface SubscriptionItem {
 export interface BudgetGoal {
   id: string;
   category: ExpenseCategory;
-  monthlyLimit: number;
+  monthlyLimit: number; // in primaryCurrency
 }
 
 export interface AiChatMessage {
@@ -193,12 +205,15 @@ export interface AiChatMessage {
 
 export interface AppSettings {
   id: 'default';
+  primaryCurrency: CurrencyCode;
+  exchangeRatesToEur: Record<CurrencyCode, number>;
+  ratesUpdatedAt?: string;
   geminiApiKey: string;
   extractionModel: string;
   analysisModel: string;
   anonymizePrompts: boolean;
-  monthlyExpectedIncome: number;
-  savingsGoalMonthly: number;
+  monthlyExpectedIncome: number; // in primaryCurrency
+  savingsGoalMonthly: number; // in primaryCurrency
   autoApproveNotifications: boolean;
   theme: 'light' | 'dark';
   aiCallsCount: {
@@ -215,11 +230,12 @@ export interface ParsedReceiptDraft {
   purchaseDate: string;
   purchaseTime?: string;
   paymentMethod?: string;
+  currency: CurrencyCode;
   subtotal: number;
   discount: number;
   total: number;
   qrCodeUrl?: string;
   accessKey?: string;
   extractionEngine: 'gemini_vision' | 'qr_nfce' | 'demo_ocr' | 'manual';
-  items: Omit<ReceiptItem, 'id' | 'receiptId' | 'storeName' | 'purchaseDate'>[];
+  items: Omit<ReceiptItem, 'id' | 'receiptId' | 'storeName' | 'purchaseDate' | 'currency'>[];
 }

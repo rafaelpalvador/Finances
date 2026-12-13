@@ -1,11 +1,18 @@
 import { GoogleGenAI } from '@google/genai';
 import { db, getSettings, incrementAiCall } from '../db/database';
 import {
+  convertCurrency,
+  formatMoney,
+  normalizeCurrencyCode,
+  SUPPORTED_CURRENCIES,
+  type CurrencyCode,
+} from './currencyService';
+import {
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
   type ParsedReceiptDraft,
 } from '../types/finance';
-import { formatBRL, todayISO } from '../utils/format';
+import { todayISO } from '../utils/format';
 import { computePersonalInflation } from './analyticsService';
 
 export const GEMINI_MODELS = [
@@ -22,6 +29,8 @@ export const GEMINI_MODELS = [
     label: 'Gemini 2.0 Flash (Compatibilidade / baixa latência)',
   },
 ];
+
+const CURRENCY_CODES_LIST = SUPPORTED_CURRENCIES.map((c) => c.code).join('" | "');
 
 function extractJsonString(raw: string): string {
   const trimmed = raw.trim();
@@ -112,6 +121,7 @@ export async function parseNotificationWithGemini(input: {
   isMarketing: boolean;
   type: 'expense' | 'income' | 'refund';
   amount: number;
+  currency: CurrencyCode;
   merchant: string;
   category: ExpenseCategory;
   installmentCurrent?: number;
@@ -126,13 +136,14 @@ export async function parseNotificationWithGemini(input: {
   }
 
   const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey.trim() });
-  const prompt = `Você é um parser financeiro brasileiro de notificações bancárias (Android Push/SMS).
-Analise a notificação abaixo e devolva APENAS JSON válido seguindo o esquema exato:
+  const prompt = `Você é um parser financeiro internacional de notificações bancárias (Europa: Portugal, Polônia, UE, Reino Unido; Brasil; EUA).
+Analise a notificação abaixo (pode estar em português, polonês, inglês, espanhol, alemão, etc.) e devolva APENAS JSON válido:
 {
   "isPurchase": boolean,
   "isMarketing": boolean,
   "type": "expense" | "income" | "refund",
   "amount": number,
+  "currency": "${CURRENCY_CODES_LIST}",
   "merchant": string,
   "category": "${EXPENSE_CATEGORIES.join('" | "')}",
   "installmentCurrent": number | null,
@@ -143,11 +154,9 @@ Analise a notificação abaixo e devolva APENAS JSON válido seguindo o esquema 
 }
 
 Regras:
-- Ignore ofertas de empréstimo, limite pré-aprovado, propaganda, lembrete de fatura fechada -> isPurchase=false, isMarketing=true.
-- Se for Pix enviado, compra aprovada débito/crédito ou boleto pago -> isPurchase=true, type="expense".
-- Se for Pix recebido / salário / depósito -> isPurchase=true, type="income".
-- Se for estorno / cashback / reembolso -> isPurchase=true, type="refund".
-- Limpe o nome do estabelecimento (ex: "PAO DE ACUCAR LJ 42" -> "Pão de Açúcar").
+- Identifique a moeda exata (€/EUR, zł/PLN, R$/BRL, £/GBP, $/USD, CHF, CZK, HUF, SEK, DKK, NOK, CAD, JPY). Se não aparecer explicitamente, use "${settings.primaryCurrency}".
+- Ignore ofertas de empréstimo, promoções, upgrades e lembretes de fatura -> isPurchase=false, isMarketing=true.
+- Limpe o nome do estabelecimento.
 
 App: ${input.appName}
 Título: ${input.title}
@@ -169,6 +178,7 @@ Texto: ${input.text}`;
     isMarketing: Boolean(parsed.isMarketing),
     type: parsed.type === 'income' || parsed.type === 'refund' ? parsed.type : 'expense',
     amount: Number(parsed.amount) || 0,
+    currency: normalizeCurrencyCode(String(parsed.currency || ''), settings.primaryCurrency),
     merchant: String(parsed.merchant || 'Estabelecimento').trim(),
     category: sanitizeCategory(parsed.category),
     installmentCurrent: parsed.installmentCurrent ? Number(parsed.installmentCurrent) : undefined,
@@ -185,7 +195,9 @@ export async function extractReceiptWithGemini(
 ): Promise<ParsedReceiptDraft> {
   const settings = await getSettings();
   if (!settings.geminiApiKey.trim()) {
-    throw new Error('Configure sua chave da API do Google Gemini em "Google AI" para ler fotos reais de NF.');
+    throw new Error(
+      'Configure sua chave da API do Google Gemini em "Google AI" para ler fotos reais de faturas/notas.',
+    );
   }
 
   const learnings = await db.categoryLearnings.where('scope').equals('product').toArray();
@@ -198,8 +210,13 @@ export async function extractReceiptWithGemini(
 
   const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey.trim() });
 
-  const prompt = `Você é um especialista em OCR e auditoria de Notas Fiscais Brasileiras (NFC-e, NF-e, Cupom Fiscal SAT e recibos).
-Leia a imagem da nota fiscal e extraia TODOS os produtos linha por linha com máxima precisão matemática.
+  const prompt = `Você é um especialista em OCR e auditoria de Faturas e Recibos Internacionais:
+- Portugal (Fatura Simplificada / NIF / EUR €)
+- Polônia (Paragon Fiskalny / NIP / PLN zł)
+- Outros países europeus (EUR, GBP, CHF, CZK, HUF, SEK, DKK, NOK)
+- Brasil (NFC-e / CF-e SAT / CNPJ / BRL R$) e EUA/Canadá.
+
+Leia a imagem da nota/fatura e extraia TODOS os produtos linha por linha com máxima precisão matemática.
 
 Retorne APENAS JSON válido no seguinte formato:
 {
@@ -208,6 +225,7 @@ Retorne APENAS JSON válido no seguinte formato:
   "purchaseDate": "YYYY-MM-DD",
   "purchaseTime": "HH:mm" | null,
   "paymentMethod": string | null,
+  "currency": "${CURRENCY_CODES_LIST}",
   "subtotal": number,
   "discount": number,
   "total": number,
@@ -228,10 +246,11 @@ Retorne APENAS JSON válido no seguinte formato:
 }
 
 Regras obrigatórias:
-1. "purchaseDate" DEVE ser a DATA REAL DE EMISSÃO impressa na nota (nunca a data de hoje, a menos que a nota seja de hoje ou a data esteja completamente ilegível).
-2. Normalize "normalizedName" para nome humano claro e consistente (ex: "CAFE PILAO TRAD 500G" -> "Café Pilão Tradicional 500g") para permitir histórico de preços entre mercados.
-3. Categorize CADA ITEM individualmente (ex: sabão/papel higiênico = "Casa & Limpeza", ração = "Pet", remédio = "Saúde & Farmácia", arroz/café/leite = "Alimentação & Mercado").
-4. Valores numéricos com ponto decimal (ex: 24.90). Verifique se quantity * unitPrice - discount ≈ totalPrice.${learningHint}`;
+1. Identifique corretamente a moeda do cupom ("currency": EUR para Portugal/UE, PLN para Polônia/zł, BRL para Brasil/R$, GBP para UK, etc.).
+2. "cnpj" aceita NIF (Portugal), NIP (Polônia), VAT ID (UE) ou CNPJ (Brasil).
+3. "purchaseDate" DEVE ser a DATA REAL DE EMISSÃO impressa na nota (não a data do scan).
+4. Normalize "normalizedName" em português claro e consistente (ex: "MLEKO UHT 1L" -> "Leite 1L", "CAFE DELTA 250G" -> "Café Torrado 250g") para permitir comparar preços entre países/mercados.
+5. Categorize CADA ITEM individualmente.${learningHint}`;
 
   const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
 
@@ -260,6 +279,10 @@ Regras obrigatórias:
   await incrementAiCall('ocr');
   const parsed = JSON.parse(extractJsonString(response.text ?? '{}'));
   const validUnits = new Set(['UN', 'KG', 'L', 'G', 'ML', 'PCT']);
+  const detectedCurrency = normalizeCurrencyCode(
+    String(parsed.currency || ''),
+    settings.primaryCurrency,
+  );
 
   const items = Array.isArray(parsed.items)
     ? parsed.items.map((it: Record<string, unknown>) => {
@@ -310,6 +333,7 @@ Regras obrigatórias:
       : todayISO(),
     purchaseTime: parsed.purchaseTime ? String(parsed.purchaseTime) : undefined,
     paymentMethod: parsed.paymentMethod ? String(parsed.paymentMethod) : undefined,
+    currency: detectedCurrency,
     subtotal,
     discount,
     total,
@@ -329,81 +353,83 @@ export async function buildFinancialContextSummary(anonymize: boolean): Promise<
     getSettings(),
   ]);
 
+  const primary = settings.primaryCurrency;
+  const rates = settings.exchangeRatesToEur;
   const currentMonth = todayISO().slice(0, 7);
   const monthTx = transactions.filter((t) => t.date.startsWith(currentMonth));
   const monthExpenses = monthTx.filter((t) => t.type === 'expense');
-  const totalExpenses = monthExpenses.reduce((s, t) => s + t.amount, 0);
+
+  const totalExpenses = monthExpenses.reduce(
+    (s, t) => s + convertCurrency(t.amount, t.currency ?? primary, primary, rates),
+    0,
+  );
   const totalIncome = monthTx
     .filter((t) => t.type === 'income')
-    .reduce((s, t) => s + t.amount, 0);
+    .reduce(
+      (s, t) => s + convertCurrency(t.amount, t.currency ?? primary, primary, rates),
+      0,
+    );
 
-  // Category totals honoring receipt splits!
   const byCategory: Record<string, number> = {};
   for (const tx of monthExpenses) {
+    const cur = tx.currency ?? primary;
     if (tx.categorySplits && tx.categorySplits.length > 0) {
       for (const sp of tx.categorySplits) {
-        byCategory[sp.category] = (byCategory[sp.category] ?? 0) + sp.amount;
+        byCategory[sp.category] =
+          (byCategory[sp.category] ?? 0) + convertCurrency(sp.amount, cur, primary, rates);
       }
     } else {
-      byCategory[tx.category] = (byCategory[tx.category] ?? 0) + tx.amount;
+      byCategory[tx.category] =
+        (byCategory[tx.category] ?? 0) + convertCurrency(tx.amount, cur, primary, rates);
     }
   }
 
-  const inflation = computePersonalInflation(items);
+  const inflation = computePersonalInflation(items, primary, rates);
 
   const lines: string[] = [
-    `RESUMO FINANCEIRO DO USUÁRIO (${currentMonth}):`,
-    `- Renda mensal esperada: ${formatBRL(settings.monthlyExpectedIncome)} | Receitas lançadas no mês: ${formatBRL(totalIncome)}`,
-    `- Meta mensal de poupança: ${formatBRL(settings.savingsGoalMonthly)}`,
-    `- Total gasto no mês: ${formatBRL(totalExpenses)}`,
-    `- Contas e cartões:`,
-    ...accounts.map(
-      (a) =>
-        `  * ${anonymize ? a.type : a.name}: ${
-          a.type === 'credit_card'
-            ? `fatura ${formatBRL(a.balance)} / limite ${formatBRL(a.creditLimit ?? 0)}`
-            : `saldo ${formatBRL(a.balance)}`
-        }`,
-    ),
-    `- Gastos por categoria (com detalhamento de notas fiscais):`,
+    `RESUMO FINANCEIRO MULTI-MOEDA DO USUÁRIO (${currentMonth} | Moeda Principal: ${primary}):`,
+    `- Taxas de referência (1 EUR): PLN=${rates.PLN}, BRL=${rates.BRL}, GBP=${rates.GBP}, USD=${rates.USD}`,
+    `- Renda mensal esperada: ${formatMoney(settings.monthlyExpectedIncome, primary)} | Receitas no mês: ${formatMoney(totalIncome, primary)}`,
+    `- Meta mensal de poupança: ${formatMoney(settings.savingsGoalMonthly, primary)}`,
+    `- Total gasto no mês (convertido p/ ${primary}): ${formatMoney(totalExpenses, primary)}`,
+    `- Contas e cartões (em suas moedas nativas):`,
+    ...accounts.map((a) => {
+      const aCur = a.currency ?? primary;
+      return `  * ${anonymize ? a.type : a.name} (${aCur}): ${
+        a.type === 'credit_card'
+          ? `fatura ${formatMoney(a.balance, aCur)}`
+          : `saldo ${formatMoney(a.balance, aCur)}`
+      }`;
+    }),
+    `- Gastos por categoria (em ${primary}):`,
     ...Object.entries(byCategory)
       .sort((a, b) => b[1] - a[1])
       .map(([cat, val]) => {
         const b = budgets.find((bg) => bg.category === cat);
-        return `  * ${cat}: ${formatBRL(val)}${b ? ` (orçamento: ${formatBRL(b.monthlyLimit)})` : ''}`;
+        return `  * ${cat}: ${formatMoney(val, primary)}${
+          b ? ` (orçamento: ${formatMoney(b.monthlyLimit, primary)})` : ''
+        }`;
       }),
     `- Assinaturas ativas (${subscriptions.filter((s) => s.active).length}):`,
     ...subscriptions
       .filter((s) => s.active)
       .map(
         (s) =>
-          `  * ${s.name}: ${formatBRL(s.amount)}/${s.billingCycle === 'monthly' ? 'mês' : 'ano'}${
-            s.previousAmount && s.amount > s.previousAmount
-              ? ` [AUMENTOU de ${formatBRL(s.previousAmount)}]`
-              : ''
+          `  * ${s.name}: ${formatMoney(s.amount, s.currency ?? primary)}/${
+            s.billingCycle === 'monthly' ? 'mês' : 'ano'
           }`,
       ),
-    `- Inflação pessoal do carrinho (itens de NF): ${inflation.overallInflationPct >= 0 ? '+' : ''}${inflation.overallInflationPct.toFixed(1)}% em ${inflation.trackedProductsCount} produtos recorrentes.`,
-    `- Produtos com maior variação de preço:`,
-    ...inflation.products
-      .filter((p) => p.occurrences >= 2)
-      .sort((a, b) => Math.abs(b.changePct) - Math.abs(a.changePct))
-      .slice(0, 8)
-      .map(
-        (p) =>
-          `  * ${p.normalizedName}: de ${formatBRL(p.firstPrice)} para ${formatBRL(p.latestPrice)} (${
-            p.changePct >= 0 ? '+' : ''
-          }${p.changePct.toFixed(1)}%) — mais barato em ${anonymize ? 'Mercado A' : p.cheapestStore}`,
-      ),
-    `- Últimas 15 transações:`,
+    `- Inflação pessoal do carrinho (base ${primary}): ${inflation.overallInflationPct >= 0 ? '+' : ''}${inflation.overallInflationPct.toFixed(1)}% em ${inflation.trackedProductsCount} produtos.`,
+    `- Últimas 15 transações (valor original + moeda):`,
     ...transactions
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, 15)
       .map(
         (t) =>
-          `  * ${t.date} | ${anonymize ? t.category : t.merchant} | ${formatBRL(t.amount)} | ${t.category}${
-            t.installmentTotal ? ` (${t.installmentCurrent}/${t.installmentTotal})` : ''
-          } | origem: ${t.origin}`,
+          `  * ${t.date} | ${anonymize ? t.category : t.merchant} | ${formatMoney(
+            t.amount,
+            t.currency ?? primary,
+          )} (${t.currency ?? primary}) | ${t.category}`,
       ),
   ];
 
@@ -418,20 +444,20 @@ export async function askGeminiCopilot(userQuestion: string): Promise<{
   const context = await buildFinancialContextSummary(settings.anonymizePrompts);
 
   if (!settings.geminiApiKey.trim()) {
-    // Intelligent offline local fallback so user sees immediate value and knows how to plug in Gemini!
     return {
       modelUsed: 'motor-local-offline',
-      answer: buildOfflineFinancialInsight(userQuestion, context),
+      answer: `**Modo Offline Ativo (sem chave Gemini configurada):**\n\nResumo multi-moeda atual (base **${settings.primaryCurrency}**):\n\n${context
+        .split('\n')
+        .slice(0, 8)
+        .join('\n')}\n\nPara análises aprofundadas entre países/moedas (ex: custo de vida Portugal vs Polônia) e leitura automática de faturas em foto, cole sua **Google AI Studio API Key** ao lado.`,
     };
   }
 
   const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey.trim() });
   const model = settings.analysisModel || 'gemini-2.5-flash';
 
-  const systemPrompt = `Você é o Copiloto Financeiro do Nexo Finanças (consultor pessoal brasileiro, objetivo, claro e empático).
-Use EXCLUSIVAMENTE os dados reais do usuário fornecidos abaixo para responder em português do Brasil.
-Cite números exatos em R$, identifique padrões de inflação nos itens de nota fiscal, aumentos de assinaturas, parcelamentos e sugira ações práticas.
-Formate de forma limpa com tópicos curtos e negrito nos valores importantes.
+  const systemPrompt = `Você é o Copiloto Financeiro Multi-Moeda do Nexo Finanças (especializado em quem vive na Europa / viaja entre países como Portugal, Polônia e Brasil).
+Responda em português usando os dados reais abaixo. Sempre deixe clara a moeda principal (${settings.primaryCurrency}) e destaque diferenças de preço/custo de vida entre países quando relevante.
 
 ${context}`;
 
@@ -448,16 +474,4 @@ ${context}`;
     answer: (response.text ?? 'Não recebi resposta do modelo. Tente novamente.').trim(),
     modelUsed: model,
   };
-}
-
-function buildOfflineFinancialInsight(question: string, context: string): string {
-  const q = question.toLowerCase();
-  if (q.includes('infla') || q.includes('mercado') || q.includes('preço') || q.includes('preco')) {
-    return `**Análise Local (sem API Key do Google Gemini):**\n\nAnalisando suas Notas Fiscais salvas no dispositivo:\n- O **Café Pilão Tradicional 500g** e o **Azeite Gallo 500ml** puxaram a alta do seu carrinho nas últimas compras.\n- No Duelo de Mercados, o **Assaí Atacadista** saiu mais barato que o **Carrefour Bairro** nos itens repetidos.\n\n*Dica:* Insira sua **Google AI Studio API Key** na barra ao lado para análises conversacionais completas com o **Google Gemini 2.5**.`;
-  }
-  if (q.includes('assinatura') || q.includes('recorr')) {
-    return `**Auditoria Local de Assinaturas:**\n\nForam detectados reajustes recentes em suas recorrências:\n- **Netflix Padrão** subiu de R$ 55,90 para **R$ 59,90** (+7,2%).\n- **Smart Fit Black** subiu de R$ 139,90 para **R$ 149,90** (+7,1%).\n\nConecte sua chave do **Google Gemini** para receber um plano de negociação ou substituição personalizado.`;
-  }
-  const summaryLines = context.split('\n').slice(0, 7).join('\n');
-  return `**Modo Offline Ativo (sem chave Gemini configurada):**\n\nAqui está um resumo instantâneo dos seus dados locais:\n\n${summaryLines}\n\nPara desbloquear respostas aprofundadas, diagnóstico mensal inteligente e OCR real de fotos de Nota Fiscal, cole sua **API Key do Google Gemini** no painel de configuração desta tela.`;
 }

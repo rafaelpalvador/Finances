@@ -1,6 +1,6 @@
 import { useState } from 'react';
+import { formatMoney, type CurrencyCode } from '../services/currencyService';
 import { CATEGORY_COLORS, type ExpenseCategory } from '../types/finance';
-import { formatBRL } from '../utils/format';
 
 interface SankeyNodeItem {
   label: string;
@@ -12,9 +12,15 @@ interface SankeyChartProps {
   income: number;
   categories: { category: ExpenseCategory; spent: number }[];
   savingsOrRemaining: number;
+  currency: CurrencyCode;
 }
 
-export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyChartProps) {
+export function SankeyChart({
+  income,
+  categories,
+  savingsOrRemaining,
+  currency,
+}: SankeyChartProps) {
   const [hovered, setHovered] = useState<string | null>(null);
 
   const topCategories = categories.slice(0, 6);
@@ -60,8 +66,8 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
           Fluxo zerado — pronto para seus dados reais
         </p>
         <p style={{ fontSize: 12.5 }}>
-          Envie uma foto de Nota Fiscal, capture uma notificação ou lance sua renda em Ajustes para
-          visualizar o fluxo Sankey.
+          Envie uma foto de fatura/nota, capture uma notificação ou lance sua renda em Ajustes para
+          visualizar o fluxo Sankey em {currency}.
         </p>
       </div>
     );
@@ -76,12 +82,13 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
   const rightW = 12;
   const topPad = 18;
   const bottomPad = 18;
-  const minSlotHeight = 36; // Guarantees two-line right-side labels never overlap
+  const minSlotHeight = 36;
   const nodeGap = 8;
 
-  // Compute proportional ribbon heights + guaranteed non-overlapping right-hand slots
   const baseTotalHeight = Math.max(260, targets.length * (minSlotHeight + nodeGap));
-  const rawHeights = targets.map((t) => Math.max(6, (t.amount / totalFlow) * (baseTotalHeight * 0.62)));
+  const rawHeights = targets.map((t) =>
+    Math.max(6, (t.amount / totalFlow) * (baseTotalHeight * 0.62)),
+  );
 
   let rightCursor = topPad;
   const rightNodes = targets.map((t, idx) => {
@@ -133,7 +140,6 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
         role="img"
         aria-label="Fluxo de caixa Sankey mostrando destino da renda mensal"
       >
-        {/* Source Bar (Renda Mensal) */}
         <rect
           x={leftX}
           y={leftStartY}
@@ -144,7 +150,6 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
           opacity={0.86}
         />
 
-        {/* Source Label placed cleanly above source bar */}
         <text
           x={leftX}
           y={Math.max(14, leftStartY - 22)}
@@ -152,7 +157,7 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
           fontWeight={700}
           fill="var(--ink-primary)"
         >
-          Renda do Mês
+          Renda ({currency})
         </text>
         <text
           x={leftX}
@@ -162,10 +167,9 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
           fill="var(--ink-secondary)"
           className="mono"
         >
-          {formatBRL(totalFlow)}
+          {formatMoney(totalFlow, currency)}
         </text>
 
-        {/* Flows & Target Nodes */}
         {flows.map((f) => {
           const isHovered = hovered === f.label;
           const isDimmed = hovered !== null && !isHovered;
@@ -203,7 +207,7 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
                 fill="var(--ink-muted)"
                 dominantBaseline="central"
               >
-                {formatBRL(f.amount)} ({f.pct.toFixed(1)}%)
+                {formatMoney(f.amount, currency)} ({f.pct.toFixed(1)}%)
               </text>
             </g>
           );

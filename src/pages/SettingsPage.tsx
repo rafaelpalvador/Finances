@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Download, RotateCcw, Trash2, Upload } from 'lucide-react';
+import {
+  Download,
+  Globe,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   clearAllUserData,
   db,
@@ -10,7 +18,15 @@ import {
   updateSettings,
 } from '../db/database';
 import { ensureSeeded } from '../db/seed';
-import { formatBRL } from '../utils/format';
+import {
+  DEFAULT_EUR_RATES,
+  fetchLiveEcbRates,
+  formatMoney,
+  SUPPORTED_CURRENCIES,
+  type CurrencyCode,
+} from '../services/currencyService';
+import type { AccountType } from '../types/finance';
+import { uid } from '../utils/format';
 
 interface SettingsPageProps {
   onNotify: (msg: string) => void;
@@ -23,10 +39,22 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
   const learnings = useLiveQuery(() => db.categoryLearnings.toArray(), []) ?? [];
 
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
+  const eurRates = settings?.exchangeRatesToEur ?? DEFAULT_EUR_RATES;
+
   const [income, setIncome] = useState('0');
   const [savingsGoal, setSavingsGoal] = useState('0');
   const [autoApprove, setAutoApprove] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [refreshingRates, setRefreshingRates] = useState(false);
+
+  // Add new account/card state
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [newAccName, setNewAccName] = useState('');
+  const [newAccInst, setNewAccInst] = useState('');
+  const [newAccType, setNewAccType] = useState<AccountType>('checking');
+  const [newAccCurrency, setNewAccCurrency] = useState<CurrencyCode>('PLN');
+  const [newAccLimit, setNewAccLimit] = useState('5000');
 
   useEffect(() => {
     if (!settings) return;
@@ -45,20 +73,76 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
     onNotify('Metas de renda e poupança atualizadas.');
   }
 
-  async function updateAccountBalance(id: string, name: string, value: string) {
-    const num = Number(value.replace(',', '.')) || 0;
-    await db.accounts.update(id, { balance: Number(num.toFixed(2)) });
-    onNotify(`Valor de "${name}" atualizado para ${formatBRL(num)}.`);
+  async function handleRefreshRates() {
+    setRefreshingRates(true);
+    try {
+      const live = await fetchLiveEcbRates();
+      await updateSettings({
+        exchangeRatesToEur: live.rates,
+        ratesUpdatedAt: live.date,
+      });
+      onNotify(`Taxas do Banco Central Europeu atualizadas (${live.date})!`);
+    } catch (err) {
+      onNotify(
+        `Sem acesso às taxas online (${err instanceof Error ? err.message : 'offline'}). Usando taxas salvas localmente.`,
+      );
+    } finally {
+      setRefreshingRates(false);
+    }
   }
 
-  async function zeroSingleAccount(id: string, name: string) {
+  async function updateSingleRate(code: CurrencyCode, rawVal: string) {
+    const val = Number(rawVal.replace(',', '.'));
+    if (!Number.isFinite(val) || val <= 0) return;
+    await updateSettings({
+      exchangeRatesToEur: {
+        ...eurRates,
+        [code]: Number(val.toFixed(4)),
+      },
+    });
+    onNotify(`Taxa manual salva: 1 EUR = ${val} ${code}.`);
+  }
+
+  async function handleAddAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newAccName.trim()) return;
+    await db.accounts.put({
+      id: uid('acc'),
+      name: newAccName.trim(),
+      institution: newAccInst.trim() || newAccName.trim(),
+      type: newAccType,
+      currency: newAccCurrency,
+      balance: 0,
+      creditLimit: newAccType === 'credit_card' ? Number(newAccLimit) || 5000 : undefined,
+      closingDay: newAccType === 'credit_card' ? 25 : undefined,
+      dueDay: newAccType === 'credit_card' ? 5 : undefined,
+      color: '#0F6A4B',
+    });
+    setNewAccName('');
+    setNewAccInst('');
+    setShowAddAccount(false);
+    onNotify(`Conta "${newAccName.trim()}" (${newAccCurrency}) adicionada!`);
+  }
+
+  async function updateAccountBalance(id: string, name: string, currency: CurrencyCode, value: string) {
+    const num = Number(value.replace(',', '.')) || 0;
+    await db.accounts.update(id, { balance: Number(num.toFixed(2)) });
+    onNotify(`Valor de "${name}" atualizado para ${formatMoney(num, currency)}.`);
+  }
+
+  async function updateAccountCurrency(id: string, name: string, currency: CurrencyCode) {
+    await db.accounts.update(id, { currency });
+    onNotify(`Moeda de "${name}" alterada para ${currency}.`);
+  }
+
+  async function zeroSingleAccount(id: string, name: string, currency: CurrencyCode) {
     await db.accounts.update(id, { balance: 0 });
-    onNotify(`"${name}" zerado para R$ 0,00.`);
+    onNotify(`"${name}" zerado para ${formatMoney(0, currency)}.`);
   }
 
   async function handleZeroOnlyBalances() {
     await resetAllAccountBalances();
-    onNotify('Saldos e faturas de todas as contas/cartões foram zerados para R$ 0,00.');
+    onNotify('Saldos e faturas de todas as contas/cartões foram zerados.');
   }
 
   async function updateBudgetLimit(id: string, value: string) {
@@ -80,12 +164,12 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
 
   async function handleExportCsv() {
     const txs = await db.transactions.orderBy('date').reverse().toArray();
-    const header = 'Data,Estabelecimento,Tipo,Categoria,Valor,Origem,Status';
+    const header = 'Data,Estabelecimento,Tipo,Categoria,Valor,Moeda,Origem,Status';
     const rows = txs.map(
       (t) =>
         `${t.date},"${t.merchant.replace(/"/g, '""')}",${t.type},"${t.category}",${t.amount.toFixed(
           2,
-        )},${t.origin},${t.status}`,
+        )},${t.currency ?? primaryCurrency},${t.origin},${t.status}`,
     );
     const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -113,83 +197,275 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   async function handleResetDemo() {
     await ensureSeeded(true);
     setConfirmClearAll(false);
-    onNotify('Dados de demonstração restaurados.');
+    onNotify('Dados de demonstração (Portugal/Polônia/Brasil) restaurados.');
   }
 
   async function handleStartFresh() {
     await clearAllUserData();
     setConfirmClearAll(false);
-    onNotify('Todos os números, faturas, gastos, notas e metas foram zerados para R$ 0,00!');
+    onNotify(
+      `Todos os números, faturas, gastos, notas e metas foram zerados para ${formatMoney(0, primaryCurrency)}!`,
+    );
   }
 
   return (
     <div className="stack-md">
       <header className="page-header">
         <div>
-          <h1 className="page-title">Configurações & Dados Locais</h1>
+          <h1 className="page-title">Configurações, Moedas & Dados Locais</h1>
           <p className="page-subtitle">
-            Zere todos os números, ajuste saldos/faturas individuais ou exporte backups do IndexedDB.
+            Gerencie múltiplas moedas (Portugal, Polônia, Europa e viagens), contas bancárias e
+            resets locais.
           </p>
         </div>
       </header>
 
-      {/* Contas & Cartões — Editar Saldos ou Zerar Faturas */}
+      {/* Multi-Currency & Live ECB Exchange Rates */}
       <section className="surface stack-sm">
         <div className="surface-header" style={{ marginBottom: 4 }}>
           <div>
-            <h2 className="surface-title">Saldos de Contas & Faturas de Cartões</h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Globe size={18} color="var(--brand)" />
+              <h2 className="surface-title">Moeda Principal & Taxas de Câmbio (BCE)</h2>
+            </div>
             <p className="surface-caption">
-              Edite ou zere individualmente qualquer conta ou fatura aberta de cartão.
+              Todos os gráficos e totais convertem automaticamente para a moeda principal.
+              {settings?.ratesUpdatedAt
+                ? ` Última atualização BCE: ${settings.ratesUpdatedAt}.`
+                : ' Usando taxas de referência offline.'}
             </p>
           </div>
           <button
+            id="btn-refresh-ecb-rates"
             type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleZeroOnlyBalances()}
+            className="btn btn-primary btn-sm"
+            disabled={refreshingRates}
+            onClick={() => void handleRefreshRates()}
           >
-            <RotateCcw size={14} />
-            Zerar todos os saldos/faturas
+            <RefreshCw size={14} />
+            {refreshingRates ? 'Atualizando...' : 'Atualizar Câmbio Agora'}
           </button>
         </div>
 
-        <div className="row-list">
-          {accounts.map((acc) => (
-            <div key={acc.id} className="row-item" style={{ flexWrap: 'wrap', gap: 10 }}>
-              <div style={{ minWidth: 160, flex: 1 }}>
-                <strong style={{ fontSize: 13.5 }}>{acc.name}</strong>
-                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                  {acc.type === 'credit_card' ? 'Fatura aberta atual (R$)' : 'Saldo atual (R$)'}
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <input
-                  key={`${acc.id}-${acc.balance}`}
-                  type="number"
-                  step="0.01"
-                  className="input mono"
-                  style={{ width: 126, textAlign: 'right', padding: '6px 9px' }}
-                  defaultValue={acc.balance}
-                  onBlur={(e) => void updateAccountBalance(acc.id, acc.name, e.target.value)}
-                  aria-label={`Valor de ${acc.name}`}
-                />
-                <button
-                  type="button"
-                  className="btn btn-subtle btn-sm"
-                  onClick={() => void zeroSingleAccount(acc.id, acc.name)}
-                >
-                  Zerar
-                </button>
-              </div>
+        <div className="grid-2">
+          <label className="field">
+            <span className="field-label">Moeda Principal de Exibição</span>
+            <select
+              className="select"
+              value={primaryCurrency}
+              onChange={(e) => {
+                const c = e.target.value as CurrencyCode;
+                void updateSettings({ primaryCurrency: c });
+                onNotify(`Moeda principal alterada para ${c}.`);
+              }}
+            >
+              {SUPPORTED_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.flag} {c.code} — {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="surface-tight" style={{ background: 'var(--bg-subtle)' }}>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>Referência rápida (1 EUR)</div>
+            <div className="mono" style={{ fontSize: 13, fontWeight: 600, marginTop: 4 }}>
+              1 EUR = {eurRates.PLN} PLN · {eurRates.BRL} BRL · {eurRates.GBP} GBP · {eurRates.USD}{' '}
+              USD
+            </div>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
+            gap: 8,
+            marginTop: 4,
+          }}
+        >
+          {SUPPORTED_CURRENCIES.filter((c) => c.code !== 'EUR').map((c) => (
+            <div
+              key={c.code}
+              className="surface-tight"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, padding: '8px 10px' }}
+            >
+              <span style={{ fontSize: 12, fontWeight: 600 }}>
+                {c.flag} {c.code}
+              </span>
+              <input
+                key={`${c.code}-${eurRates[c.code]}`}
+                type="number"
+                step="0.01"
+                className="input mono"
+                style={{ width: 82, padding: '4px 6px', fontSize: 12, textAlign: 'right' }}
+                defaultValue={eurRates[c.code]}
+                onBlur={(e) => void updateSingleRate(c.code, e.target.value)}
+                aria-label={`Taxa 1 EUR para ${c.code}`}
+              />
             </div>
           ))}
         </div>
       </section>
 
+      {/* Multi-Currency Accounts & Cards Manager */}
+      <section className="surface stack-sm">
+        <div className="surface-header" style={{ marginBottom: 4 }}>
+          <div>
+            <h2 className="surface-title">Contas & Cartões por País / Moeda</h2>
+            <p className="surface-caption">
+              Crie contas em EUR (Portugal), PLN (Polônia), BRL (Brasil) ou qualquer outra moeda, e
+              edite ou zere saldos/faturas individualmente.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowAddAccount((v) => !v)}
+            >
+              <Plus size={14} />
+              Nova Conta / Cartão
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void handleZeroOnlyBalances()}
+            >
+              <RotateCcw size={14} />
+              Zerar todos os saldos
+            </button>
+          </div>
+        </div>
+
+        {showAddAccount && (
+          <form
+            onSubmit={handleAddAccount}
+            className="surface-tight stack-sm"
+            style={{ background: 'var(--bg-subtle)' }}
+          >
+            <strong style={{ fontSize: 13 }}>Adicionar Conta ou Cartão</strong>
+            <div className="grid-3">
+              <label className="field">
+                <span className="field-label">Nome da Conta / Cartão</span>
+                <input
+                  className="input"
+                  placeholder="Ex: mBank Polônia, ActivoBank PT"
+                  value={newAccName}
+                  onChange={(e) => setNewAccName(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Tipo</span>
+                <select
+                  className="select"
+                  value={newAccType}
+                  onChange={(e) => setNewAccType(e.target.value as AccountType)}
+                >
+                  <option value="checking">Conta Corrente</option>
+                  <option value="credit_card">Cartão de Crédito</option>
+                  <option value="wallet">Carteira / Dinheiro</option>
+                </select>
+              </label>
+              <label className="field">
+                <span className="field-label">Moeda da Conta</span>
+                <select
+                  className="select"
+                  value={newAccCurrency}
+                  onChange={(e) => setNewAccCurrency(e.target.value as CurrencyCode)}
+                >
+                  {SUPPORTED_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.flag} {c.code} ({c.symbol})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {newAccType === 'credit_card' && (
+              <label className="field" style={{ maxWidth: 220 }}>
+                <span className="field-label">Limite do Cartão ({newAccCurrency})</span>
+                <input
+                  type="number"
+                  className="input mono"
+                  value={newAccLimit}
+                  onChange={(e) => setNewAccLimit(e.target.value)}
+                />
+              </label>
+            )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="submit" className="btn btn-primary btn-sm">
+                Criar Conta
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowAddAccount(false)}
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="row-list">
+          {accounts.map((acc) => {
+            const accCur = acc.currency ?? primaryCurrency;
+            return (
+              <div key={acc.id} className="row-item" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ minWidth: 160, flex: 1 }}>
+                  <strong style={{ fontSize: 13.5 }}>{acc.name}</strong>
+                  <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                    {acc.type === 'credit_card' ? 'Fatura aberta atual' : 'Saldo atual'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <select
+                    className="select"
+                    style={{ width: 'auto', padding: '5px 8px', fontSize: 12 }}
+                    value={accCur}
+                    onChange={(e) =>
+                      void updateAccountCurrency(acc.id, acc.name, e.target.value as CurrencyCode)
+                    }
+                    aria-label={`Moeda de ${acc.name}`}
+                  >
+                    {SUPPORTED_CURRENCIES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.flag} {c.code}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    key={`${acc.id}-${acc.balance}`}
+                    type="number"
+                    step="0.01"
+                    className="input mono"
+                    style={{ width: 116, textAlign: 'right', padding: '6px 9px' }}
+                    defaultValue={acc.balance}
+                    onBlur={(e) =>
+                      void updateAccountBalance(acc.id, acc.name, accCur, e.target.value)
+                    }
+                    aria-label={`Valor de ${acc.name}`}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-subtle btn-sm"
+                    onClick={() => void zeroSingleAccount(acc.id, acc.name, accCur)}
+                  >
+                    Zerar
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       <section className="grid-2">
         <form onSubmit={saveGeneral} className="surface stack-sm">
-          <h2 className="surface-title">Parâmetros do "Livre para Gastar"</h2>
+          <h2 className="surface-title">Parâmetros do "Livre para Gastar" ({primaryCurrency})</h2>
           <label className="field">
-            <span className="field-label">Renda Mensal Esperada (R$)</span>
+            <span className="field-label">Renda Mensal Esperada ({primaryCurrency})</span>
             <input
               className="input mono"
               value={income}
@@ -197,7 +473,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
             />
           </label>
           <label className="field">
-            <span className="field-label">Meta Mensal de Poupança / Investimento (R$)</span>
+            <span className="field-label">Meta Mensal de Poupança ({primaryCurrency})</span>
             <input
               className="input mono"
               value={savingsGoal}
@@ -241,7 +517,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
           <h2 className="surface-title">Resetar Números & Backup</h2>
           <p className="surface-caption">
             Zere completamente todos os números para começar com seus gastos reais (sua chave do
-            Google Gemini permanece salva).
+            Google Gemini e moedas permanecem salvas).
           </p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6 }}>
             <button type="button" className="btn btn-secondary" onClick={() => void handleExportJson()}>
@@ -281,7 +557,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
           >
             <button type="button" className="btn btn-subtle" onClick={() => void handleResetDemo()}>
               <RotateCcw size={15} />
-              Restaurar Dados Demo
+              Restaurar Demo (PT/PL/BR)
             </button>
             {!confirmClearAll ? (
               <button
@@ -309,7 +585,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
                   style={{ background: 'var(--expense)', color: '#fff' }}
                   onClick={() => void handleStartFresh()}
                 >
-                  Confirmar: Zerar Tudo p/ R$ 0,00
+                  Confirmar: Zerar Tudo
                 </button>
               </div>
             )}
@@ -319,7 +595,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
 
       <section className="grid-2">
         <div className="surface stack-sm">
-          <h2 className="surface-title">Orçamentos Mensais por Categoria</h2>
+          <h2 className="surface-title">Orçamentos Mensais ({primaryCurrency})</h2>
           <div className="stack-sm">
             {budgets.map((b) => (
               <div
@@ -334,7 +610,12 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
                   defaultValue={b.monthlyLimit}
                   onBlur={(e) => {
                     void updateBudgetLimit(b.id, e.target.value);
-                    onNotify(`Meta de ${b.category} salva (${formatBRL(Number(e.target.value) || 0)}).`);
+                    onNotify(
+                      `Meta de ${b.category} salva (${formatMoney(
+                        Number(e.target.value) || 0,
+                        primaryCurrency,
+                      )}).`,
+                    );
                   }}
                 />
               </div>
@@ -345,7 +626,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
         <div className="surface stack-sm">
           <h2 className="surface-title">Memória de Categorias da IA ({learnings.length})</h2>
           <p className="surface-caption">
-            Regras aprendidas automaticamente quando você ajusta um estabelecimento ou item de NF.
+            Regras aprendidas automaticamente quando você ajusta um estabelecimento ou item.
           </p>
           <div className="row-list">
             {learnings.map((l) => (
@@ -353,7 +634,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
                 <div>
                   <strong style={{ fontSize: 13 }}>{l.keyword}</strong>
                   <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    Escopo: {l.scope === 'product' ? 'Produto de NF' : 'Estabelecimento'} →{' '}
+                    Escopo: {l.scope === 'product' ? 'Produto' : 'Estabelecimento'} →{' '}
                     <strong>{l.category}</strong>
                   </div>
                 </div>

@@ -4,11 +4,17 @@ import {
   BellRing,
   CheckCircle2,
   Play,
+  Plus,
   ShieldCheck,
   Smartphone,
   Sparkles,
 } from 'lucide-react';
 import { db } from '../db/database';
+import {
+  formatMoney,
+  SUPPORTED_CURRENCIES,
+  type CurrencyCode,
+} from '../services/currencyService';
 import {
   checkAndroidNotificationPermission,
   openAndroidNotificationSettings,
@@ -16,9 +22,9 @@ import {
 } from '../services/notificationBridge';
 import {
   ingestNotification,
-  SAMPLE_BR_NOTIFICATIONS,
+  SAMPLE_MULTI_NOTIFICATIONS,
 } from '../services/notificationParser';
-import { formatBRL } from '../utils/format';
+import { uid } from '../utils/format';
 
 interface NotificationsPageProps {
   onNotify: (msg: string) => void;
@@ -27,20 +33,27 @@ interface NotificationsPageProps {
 export function NotificationsPage({ onNotify }: NotificationsPageProps) {
   const rules = useLiveQuery(() => db.notificationRules.toArray(), []) ?? [];
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
+  const settings = useLiveQuery(() => db.settings.get('default'));
   const logs =
     useLiveQuery(() => db.rawNotifications.orderBy('receivedAt').reverse().limit(40).toArray(), []) ??
     [];
+
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
 
   const [nativeStatus, setNativeStatus] = useState<{ isNative: boolean; granted: boolean }>({
     isNative: false,
     granted: false,
   });
 
-  const [customApp, setCustomApp] = useState('com.nu.production');
-  const [customTitle, setCustomTitle] = useState('Compra aprovada');
-  const [customText, setCustomText] = useState(
-    'Compra de R$ 143,70 aprovada em SUPERMERCADO SONDA LOJA 15 no cartão final 4821.',
-  );
+  const [regionFilter, setRegionFilter] = useState<'ALL' | 'EU' | 'PT' | 'PL' | 'BR'>('ALL');
+  const [showAddRule, setShowAddRule] = useState(false);
+  const [newAppName, setNewAppName] = useState('');
+  const [newPackageName, setNewPackageName] = useState('');
+  const [newCurrency, setNewCurrency] = useState<CurrencyCode>('EUR');
+
+  const [customApp, setCustomApp] = useState('com.revolut.revolut');
+  const [customTitle, setCustomTitle] = useState('Card payment');
+  const [customText, setCustomText] = useState('Zapłacono 112,40 zł w BIEDRONKA WARSZAWA.');
   const [processing, setProcessing] = useState(false);
 
   useEffect(() => {
@@ -58,6 +71,29 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
     onNotify('Conta/cartão padrão atualizado.');
   }
 
+  async function handleAddCustomRule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newAppName.trim() || !newPackageName.trim()) {
+      onNotify('Informe nome do banco e package name Android.');
+      return;
+    }
+    await db.notificationRules.put({
+      id: uid('rule'),
+      appName: newAppName.trim(),
+      packageName: newPackageName.trim(),
+      region: 'EU',
+      enabled: true,
+      defaultAccountId: accounts[0]?.id ?? 'acc_revolut_eur',
+      defaultCurrency: newCurrency,
+      autoApproveThreshold: 0.9,
+    });
+    await syncAllowedPackagesToNative();
+    setNewAppName('');
+    setNewPackageName('');
+    setShowAddRule(false);
+    onNotify(`App "${newAppName.trim()}" adicionado à allow-list!`);
+  }
+
   async function runCapture(payload: {
     packageName: string;
     appName: string;
@@ -71,7 +107,7 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
         onNotify(
           `Capturado (${result.raw.parserUsed === 'gemini_ai' ? 'Google Gemini' : 'Regex Local'}): ${
             result.transaction.merchant
-          } — ${formatBRL(result.transaction.amount)}`,
+          } — ${formatMoney(result.transaction.amount, result.transaction.currency)}`,
         );
       } else if (result.raw.status === 'ignored_marketing') {
         onNotify('Filtro anti-spam ativado: notificação promocional ignorada.');
@@ -97,6 +133,10 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
     });
   }
 
+  const filteredRules = rules.filter((r) =>
+    regionFilter === 'ALL' ? true : (r.region ?? 'EU') === regionFilter,
+  );
+
   const parsedCount = logs.filter((l) => l.status === 'parsed').length;
   const spamBlockedCount = logs.filter((l) => l.status === 'ignored_marketing').length;
 
@@ -104,10 +144,10 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
     <div className="stack-md">
       <header className="page-header">
         <div>
-          <h1 className="page-title">Captura de Notificações</h1>
+          <h1 className="page-title">Captura de Notificações (Multi-País)</h1>
           <p className="page-subtitle">
-            Leitura local de notificações de compra (estilo Bluecoins + Organizze) com fallback
-            inteligente via Google Gemini.
+            Detecta automaticamente EUR (€), PLN (zł), BRL (R$), GBP (£), USD ($) e outras moedas
+            em bancos de Portugal, Polônia, Europa e Brasil.
           </p>
         </div>
         <div className="header-actions">
@@ -122,7 +162,6 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
         </div>
       </header>
 
-      {/* Native Android Listener Banner */}
       <section className="surface">
         <div
           style={{
@@ -139,10 +178,9 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
               <h2 className="surface-title">Privacidade Local-first — Zero Senha Bancária</h2>
             </div>
             <p style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-              No app Android (Capacitor), o serviço nativo{' '}
-              <code className="mono">PurchaseNotificationListener</code> escuta apenas os apps da
-              sua allow-list abaixo. Se o banco mudar o formato da frase, o motor aciona
-              automaticamente o <strong>Google Gemini</strong> para não perder nenhum lançamento.
+              Suporta notificações em <strong>Português, Polonês e Inglês</strong> (Revolut, Wise,
+              Google Wallet, MB WAY, Millennium BCP, PKO BP IKO, mBank, BLIK, Nubank). Se um banco
+              usar formato incomum, o <strong>Google Gemini</strong> extrai valor e moeda automaticamente.
             </p>
           </div>
           {nativeStatus.isNative ? (
@@ -174,18 +212,16 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
       </section>
 
       <section className="grid-asymmetric">
-        {/* Simulator & Free Text Tester */}
         <div className="surface stack-md">
           <div>
-            <h2 className="surface-title">Testar & Simular Notificações Reais</h2>
+            <h2 className="surface-title">Testar & Simular Notificações Internacionais</h2>
             <p className="surface-caption">
-              Clique em um cenário brasileiro abaixo ou cole uma notificação real do seu celular para
-              testar o parser híbrido (Regex BR + Filtro Spam + Fallback Gemini).
+              Teste a detecção automática de moeda e estabelecimento em Portugal, Polônia, Reino Unido e Brasil.
             </p>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 10 }}>
-            {SAMPLE_BR_NOTIFICATIONS.map((sample) => (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 10 }}>
+            {SAMPLE_MULTI_NOTIFICATIONS.map((sample) => (
               <button
                 key={sample.label}
                 type="button"
@@ -217,7 +253,7 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
             className="surface-tight stack-sm"
             style={{ background: 'var(--bg-subtle)' }}
           >
-            <strong style={{ fontSize: 13 }}>Colar notificação real do seu banco</strong>
+            <strong style={{ fontSize: 13 }}>Colar notificação real de qualquer banco</strong>
             <div className="grid-2">
               <label className="field">
                 <span className="field-label">Aplicativo de Origem</span>
@@ -228,7 +264,7 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
                 >
                   {rules.map((r) => (
                     <option key={r.id} value={r.packageName}>
-                      {r.appName} ({r.packageName})
+                      {r.appName}
                     </option>
                   ))}
                 </select>
@@ -265,23 +301,93 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
           </form>
         </div>
 
-        {/* Allow-list of Brazilian Banking Apps */}
-        <div className="surface">
-          <div className="surface-header">
+        {/* Allow-list of EU / PT / PL / BR Banking Apps */}
+        <div className="surface stack-sm">
+          <div className="surface-header" style={{ marginBottom: 4 }}>
             <div>
               <h2 className="surface-title">Allow-list de Bancos (Android)</h2>
               <p className="surface-caption">
-                Somente os apps ativados abaixo podem ser lidos pelo serviço nativo.
+                Europa, Portugal, Polônia, Brasil — ou adicione qualquer outro país.
               </p>
             </div>
+            <button
+              type="button"
+              className="btn btn-subtle btn-sm"
+              onClick={() => setShowAddRule((v) => !v)}
+            >
+              <Plus size={14} />
+              Outro banco
+            </button>
           </div>
 
-          <div className="row-list">
-            {rules.map((rule) => (
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+            {(['ALL', 'EU', 'PT', 'PL', 'BR'] as const).map((reg) => (
+              <button
+                key={reg}
+                type="button"
+                className={`btn btn-sm ${regionFilter === reg ? 'btn-primary' : 'btn-subtle'}`}
+                onClick={() => setRegionFilter(reg)}
+              >
+                {reg === 'ALL' ? 'Todos' : reg}
+              </button>
+            ))}
+          </div>
+
+          {showAddRule && (
+            <form
+              onSubmit={handleAddCustomRule}
+              className="surface-tight stack-sm"
+              style={{ background: 'var(--bg-subtle)' }}
+            >
+              <label className="field">
+                <span className="field-label">Nome do Banco / App</span>
+                <input
+                  className="input"
+                  placeholder="Ex: Sparkasse DE, ČSOB CZ, Monzo UK"
+                  value={newAppName}
+                  onChange={(e) => setNewAppName(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Package Name Android</span>
+                <input
+                  className="input mono"
+                  placeholder="Ex: com.starfinanz.smob.android.sfinanzstatus"
+                  value={newPackageName}
+                  onChange={(e) => setNewPackageName(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Moeda Padrão</span>
+                <select
+                  className="select"
+                  value={newCurrency}
+                  onChange={(e) => setNewCurrency(e.target.value as CurrencyCode)}
+                >
+                  {SUPPORTED_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.flag} {c.code} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" className="btn btn-primary btn-sm">
+                Adicionar à Allow-list
+              </button>
+            </form>
+          )}
+
+          <div className="row-list" style={{ maxHeight: 460, overflowY: 'auto' }}>
+            {filteredRules.map((rule) => (
               <div key={rule.id} className="row-item">
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{rule.appName}</div>
-                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: 13 }}>{rule.appName}</span>
+                    {rule.defaultCurrency && <span className="tag">{rule.defaultCurrency}</span>}
+                  </div>
+                  <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
                     {rule.packageName}
                   </div>
                   <select
@@ -293,7 +399,7 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
                   >
                     {accounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name}
+                        {acc.name} ({acc.currency})
                       </option>
                     ))}
                   </select>
@@ -319,7 +425,7 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
           <div>
             <h2 className="surface-title">Histórico de Notificações Capturadas</h2>
             <p className="surface-caption">
-              Transparência total: veja o texto bruto, qual motor interpretou e o resultado.
+              Veja o texto original, a moeda detectada e o motor que interpretou cada compra.
             </p>
           </div>
         </div>
@@ -382,7 +488,9 @@ export function NotificationsPage({ onNotify }: NotificationsPageProps) {
                     {log.status === 'needs_ai' && <span className="tag tag-expense">Precisa Gemini</span>}
                   </td>
                   <td className="text-right mono" style={{ fontWeight: 600 }}>
-                    {log.parsedAmount ? formatBRL(log.parsedAmount) : '—'}
+                    {log.parsedAmount
+                      ? formatMoney(log.parsedAmount, log.parsedCurrency ?? primaryCurrency)
+                      : '—'}
                   </td>
                 </tr>
               ))}

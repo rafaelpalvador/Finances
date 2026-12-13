@@ -14,6 +14,13 @@ import {
   Upload,
 } from 'lucide-react';
 import { db } from '../db/database';
+import {
+  convertCurrency,
+  DEFAULT_EUR_RATES,
+  formatMoney,
+  SUPPORTED_CURRENCIES,
+  type CurrencyCode,
+} from '../services/currencyService';
 import { extractReceiptWithGemini } from '../services/geminiService';
 import {
   computeSplitsFromItems,
@@ -29,7 +36,7 @@ import {
   type ExpenseCategory,
   type ParsedReceiptDraft,
 } from '../types/finance';
-import { formatBRL, formatDateBR, todayISO } from '../utils/format';
+import { formatDateBR, todayISO } from '../utils/format';
 
 interface ReceiptsPageProps {
   onNotify: (msg: string) => void;
@@ -45,17 +52,26 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
   const allItems = useLiveQuery(() => db.receiptItems.toArray(), []) ?? [];
   const settings = useLiveQuery(() => db.settings.get('default'));
 
+  const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
+  const eurRates = settings?.exchangeRatesToEur ?? DEFAULT_EUR_RATES;
+
   const [dragging, setDragging] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | undefined>();
   const [draft, setDraft] = useState<ParsedReceiptDraft | null>(null);
-  const [selectedAccountId, setSelectedAccountId] = useState('acc_nubank_cc');
+  const [selectedAccountId, setSelectedAccountId] = useState('acc_revolut_eur');
   const [matches, setMatches] = useState<ReconciliationCandidate[]>([]);
   const [reconcileTxId, setReconcileTxId] = useState<string | undefined>();
   const [qrInput, setQrInput] = useState('');
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
 
   const hasGeminiKey = Boolean(settings?.geminiApiKey?.trim());
+
+  useEffect(() => {
+    if (accounts.length > 0 && !accounts.some((a) => a.id === selectedAccountId)) {
+      setSelectedAccountId(accounts[0].id);
+    }
+  }, [accounts, selectedAccountId]);
 
   useEffect(() => {
     if (!draft) {
@@ -67,11 +83,12 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
       storeName: draft.storeName,
       total: draft.total,
       purchaseDate: draft.purchaseDate,
+      currency: draft.currency,
     }).then((found) => {
       setMatches(found);
       setReconcileTxId(found[0]?.score >= 0.7 ? found[0].transaction.id : undefined);
     });
-  }, [draft?.storeName, draft?.total, draft?.purchaseDate]);
+  }, [draft?.storeName, draft?.total, draft?.purchaseDate, draft?.currency]);
 
   async function processImageFile(file: File) {
     const reader = new FileReader();
@@ -81,12 +98,12 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
 
       if (!hasGeminiKey) {
         onNotify(
-          'Foto carregada! Configure sua API Key do Google Gemini em "Google AI" para extração automática real, ou use um modelo de demonstração abaixo.',
+          'Foto carregada! Configure sua API Key do Google Gemini em "Google AI" para extração automática real, ou preencha os itens abaixo.',
         );
-        // Open editable manual/assisted draft attached to the uploaded photo
         setDraft({
           storeName: 'Estabelecimento (preencher ou extrair com Gemini)',
           purchaseDate: todayISO(),
+          currency: primaryCurrency,
           subtotal: 0,
           discount: 0,
           total: 0,
@@ -112,11 +129,11 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
         const extracted = await extractReceiptWithGemini(dataUrl, file.type || 'image/jpeg');
         setDraft(extracted);
         onNotify(
-          `Google Gemini extraiu ${extracted.items.length} produto(s) de ${extracted.storeName}!`,
+          `Google Gemini extraiu ${extracted.items.length} produto(s) de ${extracted.storeName} em ${extracted.currency}!`,
         );
       } catch (err) {
         onNotify(
-          `Falha ao ler nota com Gemini: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+          `Falha ao ler fatura com Gemini: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
         );
       } finally {
         setExtracting(false);
@@ -143,20 +160,21 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
   function handleLoadPreset(presetDraft: ParsedReceiptDraft) {
     setPreviewImage(undefined);
     setDraft(structuredClone(presetDraft));
-    onNotify(`Nota de teste "${presetDraft.storeName}" carregada para revisão.`);
+    onNotify(`Fatura de teste "${presetDraft.storeName}" (${presetDraft.currency}) carregada.`);
   }
 
   function handleQrParse() {
     if (!qrInput.trim()) return;
     const parsed = parseNfceQrCodeString(qrInput);
     if (!parsed.accessKey) {
-      onNotify('Não encontramos uma chave de acesso NFC-e de 44 dígitos no texto colado.');
+      onNotify('Não reconhecemos QR Code AT (Portugal) ou chave NFC-e (Brasil) neste texto.');
       return;
     }
     setDraft({
-      storeName: 'Cupom NFC-e (QR Code)',
+      storeName: parsed.currency === 'EUR' ? 'Fatura AT (Portugal)' : 'Cupom NFC-e (Brasil)',
       cnpj: parsed.cnpj,
       purchaseDate: todayISO(),
+      currency: parsed.currency ?? primaryCurrency,
       subtotal: 0,
       discount: 0,
       total: 0,
@@ -165,8 +183,8 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
       extractionEngine: 'qr_nfce',
       items: [
         {
-          rawName: 'Item 1 da NFC-e',
-          normalizedName: 'Item 1 da NFC-e',
+          rawName: 'Item 1',
+          normalizedName: 'Item 1',
           quantity: 1,
           unit: 'UN',
           unitPrice: 0,
@@ -177,7 +195,7 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
       ],
     });
     setQrInput('');
-    onNotify(`Chave NFC-e ${parsed.accessKey.slice(0, 12)}... identificada!`);
+    onNotify(`QR Code fiscal identificado (${parsed.currency ?? primaryCurrency})!`);
   }
 
   function updateDraftItem(
@@ -256,8 +274,8 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
 
     onNotify(
       reconcileTxId
-        ? `NF-e de ${result.receipt.storeName} vinculada à notificação sem duplicar o gasto!`
-        : `NF-e de ${result.receipt.storeName} salva com ${result.receipt.itemCount} produto(s)!`,
+        ? `Fatura de ${result.receipt.storeName} (${result.receipt.currency}) vinculada sem duplicar!`
+        : `Fatura de ${result.receipt.storeName} (${result.receipt.currency}) salva com ${result.receipt.itemCount} produto(s)!`,
     );
   }
 
@@ -270,10 +288,10 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
     <div className="stack-md">
       <header className="page-header">
         <div>
-          <h1 className="page-title">Scanner de Notas Fiscais (NF-e / Cupom)</h1>
+          <h1 className="page-title">Scanner de Faturas & Recibos (Multi-Moeda)</h1>
           <p className="page-subtitle">
-            Envie a foto da nota para o Google Gemini copiar cada produto, dividir categorias e
-            vincular automaticamente às notificações de compra.
+            Lê Fatura Simplificada (Portugal €), Paragon (Polônia zł), NFC-e (Brasil R$) e qualquer
+            recibo europeu item a item via Google Gemini.
           </p>
         </div>
         <div className="header-actions">
@@ -290,7 +308,7 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
             onClick={() => fileInputRef.current?.click()}
           >
             <Camera size={16} />
-            Tirar / Subir Foto da NF
+            Tirar / Subir Foto
           </button>
         </div>
       </header>
@@ -304,7 +322,6 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
         onChange={handleFileChange}
       />
 
-      {/* Upload + QR + Quick Demo Presets */}
       {!draft && (
         <section className="grid-asymmetric">
           <div className="surface stack-md">
@@ -326,39 +343,39 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
               <Upload size={28} color="var(--brand)" />
               <div style={{ fontWeight: 700, fontSize: 15 }}>
                 {extracting
-                  ? 'Google Gemini analisando cada linha da Nota Fiscal...'
-                  : 'Arraste a foto da Nota Fiscal ou clique para fotografar'}
+                  ? 'Google Gemini analisando produtos e moeda do recibo...'
+                  : 'Arraste a foto da Fatura / Paragon / NF ou clique para fotografar'}
               </div>
               <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 440 }}>
                 {hasGeminiKey
-                  ? 'Gemini Vision ativo: extrai nome dos produtos, quantidade, unidade (UN/KG), preço unitário, descontos e data real de emissão.'
-                  : 'Aceita JPG, PNG ou foto direta da câmera. Com a chave do Google Gemini configurada, todos os produtos são copiados automaticamente.'}
+                  ? 'Gemini Vision ativo: detecta automaticamente a moeda (EUR, PLN, BRL, GBP...), extrai cada produto, traduz/normaliza nomes e faz split por categoria.'
+                  : 'Suporta faturas de Portugal, Polônia, Europa e Brasil. Configure sua chave Google Gemini para extração automática.'}
               </p>
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
               <label className="field" style={{ flex: 1, minWidth: 220 }}>
-                <span className="field-label">Ou cole o link / chave de acesso QR Code da NFC-e</span>
+                <span className="field-label">Ou cole o QR Code AT (Portugal) / chave NFC-e (Brasil)</span>
                 <input
                   className="input mono"
-                  placeholder="https://www.nfce.fazenda... ou 44 dígitos"
+                  placeholder="A:500829993*... ou chave 44 dígitos"
                   value={qrInput}
                   onChange={(e) => setQrInput(e.target.value)}
                 />
               </label>
               <button type="button" className="btn btn-secondary" onClick={handleQrParse}>
                 <QrCode size={15} />
-                Ler Chave NFC-e
+                Ler QR Fiscal
               </button>
             </div>
           </div>
 
           <div className="surface stack-sm">
             <div>
-              <h2 className="surface-title">Testar Reconciliação & Split Agora</h2>
+              <h2 className="surface-title">Testar Reconciliação Multi-Moeda</h2>
               <p className="surface-caption">
-                Carregue uma NF-e de exemplo para ver o match automático com a notificação bancária
-                e o detalhamento produto a produto.
+                Teste uma fatura em Euro (Portugal) ou um Paragon em Złoty (Polônia) com match
+                automático.
               </p>
             </div>
 
@@ -368,17 +385,23 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                 type="button"
                 className="surface-tight"
                 onClick={() => handleLoadPreset(preset.draft)}
-                style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 6 }}
+                style={{
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span className="tag tag-brand">Demo Interativa</span>
+                  <span className="tag tag-brand">{preset.draft.currency}</span>
                   <span className="mono" style={{ fontWeight: 700 }}>
-                    {formatBRL(preset.draft.total)}
+                    {formatMoney(preset.draft.total, preset.draft.currency)}
                   </span>
                 </div>
                 <strong style={{ fontSize: 13 }}>{preset.label}</strong>
                 <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                  {preset.draft.items.length} itens · Alimentação, Limpeza, Pet e Saúde na mesma nota
+                  {preset.draft.items.length} itens · Alimentação, Limpeza e Pet na mesma fatura
                 </span>
               </button>
             ))}
@@ -386,15 +409,13 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
         </section>
       )}
 
-      {/* Interactive Receipt Editor + Reconciliation Banner */}
       {draft && (
         <section className="surface stack-md">
           <div className="surface-header">
             <div>
-              <h2 className="surface-title">Revisão & Edição da Nota Fiscal</h2>
+              <h2 className="surface-title">Revisão & Edição da Fatura / Recibo</h2>
               <p className="surface-caption">
-                Edite qualquer produto, quantidade, unidade ou categoria — suas correções ensinam o
-                app para as próximas notas.
+                Ajuste moeda, estabelecimento, data real ou qualquer item antes de salvar.
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -415,15 +436,22 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                 onClick={() => void handleSaveReceipt()}
               >
                 <Check size={16} />
-                {reconcileTxId ? 'Vincular à Notificação & Salvar' : 'Salvar Nota & Lançar Gasto'}
+                {reconcileTxId ? 'Vincular à Notificação & Salvar' : 'Salvar Fatura & Lançar'}
               </button>
             </div>
           </div>
 
-          {/* Automatic Reconciliation Match Card (SparkReceipt style!) */}
           {matches.length > 0 && (
             <div className="reconcile-banner">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                }}
+              >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Link2 size={18} color="var(--brand)" />
                   <strong style={{ fontSize: 14, color: 'var(--brand-ink)' }}>
@@ -434,11 +462,6 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                   Confiança {Math.round(matches[0].score * 100)}%
                 </span>
               </div>
-              <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                Encontramos uma transação existente compatível. Ao vincular, os{' '}
-                <strong>{draft.items.length} produtos</strong> desta nota enriquecem a compra sem
-                somar o valor duas vezes no seu orçamento:
-              </p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {matches.map((m) => {
                   const selected = reconcileTxId === m.transaction.id;
@@ -468,8 +491,13 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                         />
                         <span>
                           <strong style={{ fontSize: 13 }}>{m.transaction.merchant}</strong> ·{' '}
-                          <span className="mono">{formatBRL(m.transaction.amount)}</span> em{' '}
-                          {formatDateBR(m.transaction.date)}
+                          <span className="mono">
+                            {formatMoney(
+                              m.transaction.amount,
+                              m.transaction.currency ?? primaryCurrency,
+                            )}
+                          </span>{' '}
+                          em {formatDateBR(m.transaction.date)}
                           <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                             {m.reasons.join(' · ')}
                           </div>
@@ -491,8 +519,7 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
             </div>
           )}
 
-          {/* Header metadata of the NF (explicit real purchase date!) */}
-          <div className="grid-3">
+          <div className="grid-kpi" style={{ marginBottom: 0 }}>
             <label className="field">
               <span className="field-label">Estabelecimento</span>
               <input
@@ -502,7 +529,23 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
               />
             </label>
             <label className="field">
-              <span className="field-label">Data Real da Compra (do Cupom)</span>
+              <span className="field-label">Moeda do Recibo</span>
+              <select
+                className="select"
+                value={draft.currency}
+                onChange={(e) =>
+                  setDraft({ ...draft, currency: e.target.value as CurrencyCode })
+                }
+              >
+                {SUPPORTED_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.flag} {c.code} ({c.symbol})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">Data Real da Compra</span>
               <input
                 type="date"
                 className="input"
@@ -520,46 +563,25 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                 >
                   {accounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name}
+                      {a.name} ({a.currency})
                     </option>
                   ))}
                 </select>
               </label>
             ) : (
               <div className="field">
-                <span className="field-label">Total da Nota</span>
+                <span className="field-label">Total da Fatura</span>
                 <div className="input mono" style={{ fontWeight: 700, background: 'var(--bg-subtle)' }}>
-                  {formatBRL(draft.total)}
+                  {formatMoney(draft.total, draft.currency)}
                 </div>
               </div>
             )}
           </div>
 
-          {previewImage && (
-            <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
-              <img
-                src={previewImage}
-                alt="Prévia da Nota Fiscal enviada"
-                style={{
-                  width: 96,
-                  height: 96,
-                  objectFit: 'cover',
-                  borderRadius: 10,
-                  border: '1px solid var(--border-hairline)',
-                }}
-              />
-              <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                <strong>Imagem da NF anexada localmente</strong>
-                <div>Fica salva no IndexedDB do seu dispositivo para comprovante ou garantia.</div>
-              </div>
-            </div>
-          )}
-
-          {/* Category Split Preview */}
           {draftSplits.length > 0 && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-secondary)' }}>
-                Split automático por categoria:
+                Split automático:
               </span>
               {draftSplits.map((sp) => (
                 <span
@@ -570,13 +592,12 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                     borderRadius: 4,
                   }}
                 >
-                  {sp.category}: {formatBRL(sp.amount)} ({sp.itemCount})
+                  {sp.category}: {formatMoney(sp.amount, draft.currency)} ({sp.itemCount})
                 </span>
               ))}
             </div>
           )}
 
-          {/* Editable Line-Items Table */}
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -584,8 +605,8 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                   <th>Produto (Nome Limpo)</th>
                   <th style={{ width: 76 }}>Qtd</th>
                   <th style={{ width: 80 }}>Unid.</th>
-                  <th style={{ width: 105 }}>Vlr Unit.</th>
-                  <th style={{ width: 105 }}>Total</th>
+                  <th style={{ width: 105 }}>Vlr Unit. ({draft.currency})</th>
+                  <th style={{ width: 110 }}>Total</th>
                   <th style={{ width: 190 }}>Categoria</th>
                   <th style={{ width: 42 }} />
                 </tr>
@@ -640,12 +661,14 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
                         style={{ padding: '6px 8px', fontSize: 12.5 }}
                         value={item.unitPrice}
                         onChange={(e) =>
-                          updateDraftItem(idx, { unitPrice: Math.max(0, Number(e.target.value) || 0) })
+                          updateDraftItem(idx, {
+                            unitPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
                         }
                       />
                     </td>
                     <td className="mono" style={{ fontWeight: 600 }}>
-                      {formatBRL(item.totalPrice)}
+                      {formatMoney(item.totalPrice, draft.currency)}
                     </td>
                     <td>
                       <select
@@ -679,7 +702,15 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
             </table>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
             <button type="button" className="btn btn-subtle btn-sm" onClick={addDraftItem}>
               <Plus size={14} />
               Adicionar Produto Manualmente
@@ -687,8 +718,18 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
             <div style={{ fontSize: 13.5 }}>
               Soma dos {draft.items.length} itens:{' '}
               <strong className="mono" style={{ fontSize: 16 }}>
-                {formatBRL(itemsSum)}
+                {formatMoney(itemsSum, draft.currency)}
               </strong>
+              {draft.currency !== primaryCurrency && (
+                <span className="mono" style={{ fontSize: 12, color: 'var(--ink-muted)', marginLeft: 8 }}>
+                  (≈{' '}
+                  {formatMoney(
+                    convertCurrency(itemsSum, draft.currency, primaryCurrency, eurRates),
+                    primaryCurrency,
+                  )}
+                  )
+                </span>
+              )}
             </div>
           </div>
         </section>
@@ -698,107 +739,141 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
       <section className="surface">
         <div className="surface-header">
           <div>
-            <h2 className="surface-title">Notas Fiscais Arquivadas ({receipts.length})</h2>
+            <h2 className="surface-title">Faturas & Recibos Arquivados ({receipts.length})</h2>
             <p className="surface-caption">
-              Clique em uma nota para inspecionar todos os produtos copiados e seus valores unitários.
+              Toque em qualquer fatura para ver os produtos na moeda original e o equivalente em{' '}
+              {primaryCurrency}.
             </p>
           </div>
         </div>
 
-        <div className="row-list">
-          {receipts.map((rec) => {
-            const expanded = expandedReceiptId === rec.id;
-            const recItems = allItems.filter((i) => i.receiptId === rec.id);
-            return (
-              <div key={rec.id} style={{ borderBottom: '1px solid var(--border-hairline)', padding: '12px 0' }}>
+        {receipts.length === 0 ? (
+          <p style={{ fontSize: 13, color: 'var(--ink-muted)', padding: '12px 0' }}>
+            Nenhuma fatura arquivada ainda.
+          </p>
+        ) : (
+          <div className="row-list">
+            {receipts.map((rec) => {
+              const expanded = expandedReceiptId === rec.id;
+              const recCur = rec.currency ?? primaryCurrency;
+              const recItems = allItems.filter((i) => i.receiptId === rec.id);
+              const convertedTotal = convertCurrency(rec.total, recCur, primaryCurrency, eurRates);
+              return (
                 <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => setExpandedReceiptId(expanded ? null : rec.id)}
+                  key={rec.id}
+                  style={{ borderBottom: '1px solid var(--border-hairline)', padding: '12px 0' }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <div
-                      style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 9,
-                        background: 'var(--brand-soft)',
-                        color: 'var(--brand)',
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      <ReceiptText size={18} />
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      cursor: 'pointer',
+                    }}
+                    onClick={() => setExpandedReceiptId(expanded ? null : rec.id)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div
+                        style={{
+                          width: 36,
+                          height: 36,
+                          borderRadius: 9,
+                          background: 'var(--brand-soft)',
+                          color: 'var(--brand)',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
+                        <ReceiptText size={18} />
+                      </div>
+                      <div>
+                        <div
+                          style={{
+                            fontWeight: 700,
+                            fontSize: 14,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          {rec.storeName}
+                          <span className="tag tag-info">{recCur}</span>
+                          <span className="tag">{rec.itemCount} itens</span>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                          Emissão: {formatDateBR(rec.purchaseDate)} {rec.purchaseTime ?? ''}
+                          {rec.cnpj ? ` · NIF/NIP/CNPJ ${rec.cnpj}` : ''}
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        {rec.storeName}
-                        <span className="tag">{rec.itemCount} itens</span>
-                        {rec.extractionEngine === 'gemini_vision' && (
-                          <span className="tag tag-brand">Gemini Vision</span>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="mono" style={{ fontWeight: 700, fontSize: 14.5 }}>
+                          {formatMoney(rec.total, recCur)}
+                        </div>
+                        {recCur !== primaryCurrency && (
+                          <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                            ≈ {formatMoney(convertedTotal, primaryCurrency)}
+                          </div>
                         )}
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                        Emissão: {formatDateBR(rec.purchaseDate)} {rec.purchaseTime ?? ''}
-                        {rec.cnpj ? ` · CNPJ ${rec.cnpj}` : ''}
-                      </div>
+                      {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                    <span className="mono" style={{ fontWeight: 700, fontSize: 14.5 }}>
-                      {formatBRL(rec.total)}
-                    </span>
-                    {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                  </div>
-                </div>
-
-                {expanded && (
-                  <div className="table-wrap" style={{ marginTop: 12, background: 'var(--bg-subtle)', borderRadius: 10, padding: 8 }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Produto</th>
-                          <th>Categoria</th>
-                          <th className="text-right">Qtd</th>
-                          <th className="text-right">Unitário</th>
-                          <th className="text-right">Total</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {recItems.map((it) => (
-                          <tr key={it.id}>
-                            <td>
-                              <div style={{ fontWeight: 600 }}>{it.normalizedName}</div>
-                              <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                                {it.rawName}
-                              </div>
-                            </td>
-                            <td>
-                              <span className="tag">{it.category}</span>
-                            </td>
-                            <td className="text-right mono">
-                              {it.quantity} {it.unit}
-                            </td>
-                            <td className="text-right mono">{formatBRL(it.unitPrice)}</td>
-                            <td className="text-right mono" style={{ fontWeight: 600 }}>
-                              {formatBRL(it.totalPrice)}
-                            </td>
+                  {expanded && (
+                    <div
+                      className="table-wrap"
+                      style={{
+                        marginTop: 12,
+                        background: 'var(--bg-subtle)',
+                        borderRadius: 10,
+                        padding: 8,
+                      }}
+                    >
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Produto</th>
+                            <th>Categoria</th>
+                            <th className="text-right">Qtd</th>
+                            <th className="text-right">Unitário</th>
+                            <th className="text-right">Total</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                        </thead>
+                        <tbody>
+                          {recItems.map((it) => (
+                            <tr key={it.id}>
+                              <td>
+                                <div style={{ fontWeight: 600 }}>{it.normalizedName}</div>
+                                <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                                  {it.rawName}
+                                </div>
+                              </td>
+                              <td>
+                                <span className="tag">{it.category}</span>
+                              </td>
+                              <td className="text-right mono">
+                                {it.quantity} {it.unit}
+                              </td>
+                              <td className="text-right mono">{formatMoney(it.unitPrice, recCur)}</td>
+                              <td className="text-right mono" style={{ fontWeight: 600 }}>
+                                {formatMoney(it.totalPrice, recCur)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );
