@@ -1,0 +1,124 @@
+package com.nexofinancas.app;
+
+import android.app.Notification;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TimeZone;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Serviço nativo Android que escuta notificações apenas dos apps bancários
+ * autorizados na allow-list do Nexo Finanças. Nenhuma credencial bancária é
+ * solicitada ou enviada para servidores externos.
+ */
+public class PurchaseNotificationListener extends NotificationListenerService {
+
+    public static final String PREFS_NAME = "nexo_notification_prefs";
+    public static final String KEY_ALLOWED_PACKAGES = "allowed_packages";
+    public static final String KEY_PENDING_QUEUE = "pending_notifications";
+    public static final String ACTION_NOTIFICATION_CAPTURED = "com.nexofinancas.app.NOTIFICATION_CAPTURED";
+
+    @Override
+    public void onNotificationPosted(StatusBarNotification sbn) {
+        if (sbn == null || sbn.getNotification() == null) return;
+
+        String packageName = sbn.getPackageName();
+        if (packageName == null || !isPackageAllowed(packageName)) {
+            return;
+        }
+
+        Bundle extras = sbn.getNotification().extras;
+        if (extras == null) return;
+
+        CharSequence titleSeq = extras.getCharSequence(Notification.EXTRA_TITLE);
+        CharSequence textSeq = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        if (textSeq == null || textSeq.length() == 0) {
+            textSeq = extras.getCharSequence(Notification.EXTRA_TEXT);
+        }
+
+        String title = titleSeq != null ? titleSeq.toString().trim() : "";
+        String text = textSeq != null ? textSeq.toString().trim() : "";
+        if (text.isEmpty()) return;
+
+        String appName = resolveAppLabel(packageName);
+        String receivedAt = toIsoUtc(sbn.getPostTime());
+
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("packageName", packageName);
+            payload.put("appName", appName);
+            payload.put("title", title);
+            payload.put("text", text);
+            payload.put("receivedAt", receivedAt);
+
+            enqueueNotification(payload);
+
+            Intent broadcast = new Intent(ACTION_NOTIFICATION_CAPTURED);
+            broadcast.setPackage(getPackageName());
+            broadcast.putExtra("payload", payload.toString());
+            sendBroadcast(broadcast);
+        } catch (Exception ignored) {
+            // Falha isolada de serialização nunca interrompe o listener
+        }
+    }
+
+    private boolean isPackageAllowed(String pkg) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Set<String> allowed = prefs.getStringSet(KEY_ALLOWED_PACKAGES, null);
+        if (allowed == null || allowed.isEmpty()) {
+            // Allow-list padrão inicial de bancos brasileiros
+            Set<String> defaults = new HashSet<>();
+            defaults.add("com.nu.production");
+            defaults.add("com.itau");
+            defaults.add("br.com.intermedium");
+            defaults.add("com.c6bank.app");
+            defaults.add("com.mercadopago.wallet");
+            return defaults.contains(pkg);
+        }
+        return allowed.contains(pkg);
+    }
+
+    private synchronized void enqueueNotification(JSONObject payload) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String existing = prefs.getString(KEY_PENDING_QUEUE, "[]");
+        try {
+            JSONArray queue = new JSONArray(existing);
+            queue.put(payload);
+            // Mantém até 200 notificações em buffer offline
+            while (queue.length() > 200) {
+                queue.remove(0);
+            }
+            prefs.edit().putString(KEY_PENDING_QUEUE, queue.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String resolveAppLabel(String packageName) {
+        try {
+            PackageManager pm = getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(packageName, 0);
+            CharSequence label = pm.getApplicationLabel(ai);
+            return label != null ? label.toString() : packageName;
+        } catch (Exception e) {
+            return packageName;
+        }
+    }
+
+    private String toIsoUtc(long epochMs) {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date(epochMs > 0 ? epochMs : System.currentTimeMillis()));
+    }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Nexo Finanças</string>
+    <string name="title_activity_main">Nexo Finanças</string>
+    <string name="package_name">com.nexofinancas.app</string>
+    <string name="custom_url_scheme">com.nexofinancas.app</string>
+</resources>

@@ -1,0 +1,228 @@
+import Dexie, { type Table } from 'dexie';
+import type {
+  Account,
+  AiChatMessage,
+  AppSettings,
+  BudgetGoal,
+  CategoryLearning,
+  NotificationRule,
+  RawNotification,
+  Receipt,
+  ReceiptItem,
+  SubscriptionItem,
+  Transaction,
+} from '../types/finance';
+
+export class NexoFinanceDB extends Dexie {
+  accounts!: Table<Account, string>;
+  transactions!: Table<Transaction, string>;
+  receipts!: Table<Receipt, string>;
+  receiptItems!: Table<ReceiptItem, string>;
+  notificationRules!: Table<NotificationRule, string>;
+  rawNotifications!: Table<RawNotification, string>;
+  categoryLearnings!: Table<CategoryLearning, string>;
+  subscriptions!: Table<SubscriptionItem, string>;
+  budgets!: Table<BudgetGoal, string>;
+  aiMessages!: Table<AiChatMessage, string>;
+  settings!: Table<AppSettings, string>;
+
+  constructor() {
+    super('NexoFinancasDB');
+    this.version(1).stores({
+      accounts: 'id, type, institution',
+      transactions: 'id, date, type, category, accountId, status, origin, receiptId',
+      receipts: 'id, purchaseDate, storeName, transactionId',
+      receiptItems: 'id, receiptId, normalizedName, category, storeName, purchaseDate',
+      notificationRules: 'id, packageName, enabled',
+      rawNotifications: 'id, packageName, receivedAt, status',
+      categoryLearnings: 'id, keyword, scope',
+      subscriptions: 'id, nextBillingDate, active',
+      budgets: 'id, category',
+      aiMessages: 'id, createdAt',
+      settings: 'id',
+    });
+  }
+}
+
+export const db = new NexoFinanceDB();
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  id: 'default',
+  geminiApiKey: '',
+  extractionModel: 'gemini-2.5-flash',
+  analysisModel: 'gemini-2.5-flash',
+  anonymizePrompts: false,
+  monthlyExpectedIncome: 11500,
+  savingsGoalMonthly: 2000,
+  autoApproveNotifications: false,
+  theme: 'light',
+  aiCallsCount: {
+    ocr: 0,
+    notifications: 0,
+    chat: 0,
+  },
+  seededDemo: false,
+};
+
+export async function getSettings(): Promise<AppSettings> {
+  const existing = await db.settings.get('default');
+  if (existing) return existing;
+  await db.settings.put(DEFAULT_SETTINGS);
+  return DEFAULT_SETTINGS;
+}
+
+export async function updateSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
+  const current = await getSettings();
+  const next: AppSettings = {
+    ...current,
+    ...partial,
+    id: 'default',
+    aiCallsCount: partial.aiCallsCount
+      ? { ...current.aiCallsCount, ...partial.aiCallsCount }
+      : current.aiCallsCount,
+  };
+  await db.settings.put(next);
+  return next;
+}
+
+export async function incrementAiCall(kind: 'ocr' | 'notifications' | 'chat'): Promise<void> {
+  const current = await getSettings();
+  await updateSettings({
+    aiCallsCount: {
+      ...current.aiCallsCount,
+      [kind]: (current.aiCallsCount[kind] ?? 0) + 1,
+    },
+  });
+}
+
+export async function exportDatabaseJson(): Promise<string> {
+  const [
+    accounts,
+    transactions,
+    receipts,
+    receiptItems,
+    notificationRules,
+    rawNotifications,
+    categoryLearnings,
+    subscriptions,
+    budgets,
+    settings,
+  ] = await Promise.all([
+    db.accounts.toArray(),
+    db.transactions.toArray(),
+    db.receipts.toArray(),
+    db.receiptItems.toArray(),
+    db.notificationRules.toArray(),
+    db.rawNotifications.toArray(),
+    db.categoryLearnings.toArray(),
+    db.subscriptions.toArray(),
+    db.budgets.toArray(),
+    db.settings.toArray(),
+  ]);
+
+  // Never export raw API key into backup file for safety unless user explicitly pastes it again
+  const safeSettings = settings.map((s) => ({ ...s, geminiApiKey: '' }));
+
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      app: 'Nexo Finanças',
+      version: 1,
+      data: {
+        accounts,
+        transactions,
+        receipts,
+        receiptItems,
+        notificationRules,
+        rawNotifications,
+        categoryLearnings,
+        subscriptions,
+        budgets,
+        settings: safeSettings,
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export async function importDatabaseJson(jsonText: string): Promise<void> {
+  const parsed = JSON.parse(jsonText);
+  if (!parsed?.data || !Array.isArray(parsed.data.accounts)) {
+    throw new Error('Arquivo de backup inválido.');
+  }
+  const currentSettings = await getSettings();
+  const d = parsed.data;
+  await db.transaction(
+    'rw',
+    [
+      db.accounts,
+      db.transactions,
+      db.receipts,
+      db.receiptItems,
+      db.notificationRules,
+      db.rawNotifications,
+      db.categoryLearnings,
+      db.subscriptions,
+      db.budgets,
+      db.settings,
+    ],
+    async () => {
+      await Promise.all([
+        db.accounts.clear(),
+        db.transactions.clear(),
+        db.receipts.clear(),
+        db.receiptItems.clear(),
+        db.notificationRules.clear(),
+        db.rawNotifications.clear(),
+        db.categoryLearnings.clear(),
+        db.subscriptions.clear(),
+        db.budgets.clear(),
+      ]);
+
+      if (d.accounts?.length) await db.accounts.bulkPut(d.accounts);
+      if (d.transactions?.length) await db.transactions.bulkPut(d.transactions);
+      if (d.receipts?.length) await db.receipts.bulkPut(d.receipts);
+      if (d.receiptItems?.length) await db.receiptItems.bulkPut(d.receiptItems);
+      if (d.notificationRules?.length) await db.notificationRules.bulkPut(d.notificationRules);
+      if (d.rawNotifications?.length) await db.rawNotifications.bulkPut(d.rawNotifications);
+      if (d.categoryLearnings?.length) await db.categoryLearnings.bulkPut(d.categoryLearnings);
+      if (d.subscriptions?.length) await db.subscriptions.bulkPut(d.subscriptions);
+      if (d.budgets?.length) await db.budgets.bulkPut(d.budgets);
+      if (d.settings?.[0]) {
+        await db.settings.put({
+          ...DEFAULT_SETTINGS,
+          ...d.settings[0],
+          geminiApiKey: currentSettings.geminiApiKey,
+          id: 'default',
+        });
+      }
+    },
+  );
+}
+
+export async function clearAllUserData(): Promise<void> {
+  const currentSettings = await getSettings();
+  await db.transaction(
+    'rw',
+    [
+      db.transactions,
+      db.receipts,
+      db.receiptItems,
+      db.rawNotifications,
+      db.subscriptions,
+      db.aiMessages,
+    ],
+    async () => {
+      await Promise.all([
+        db.transactions.clear(),
+        db.receipts.clear(),
+        db.receiptItems.clear(),
+        db.rawNotifications.clear(),
+        db.subscriptions.clear(),
+        db.aiMessages.clear(),
+      ]);
+    },
+  );
+  await updateSettings({ ...currentSettings, seededDemo: true });
+}
