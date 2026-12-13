@@ -1,13 +1,15 @@
+import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowRight,
   BellRing,
   Check,
   ReceiptText,
+  RotateCcw,
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import { db } from '../db/database';
+import { clearAllUserData, db } from '../db/database';
 import {
   computeCategoryBreakdown,
   computePersonalInflation,
@@ -29,6 +31,8 @@ interface DashboardPageProps {
 }
 
 export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
+  const [confirmReset, setConfirmReset] = useState(false);
+
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
   const subscriptions = useLiveQuery(() => db.subscriptions.toArray(), []) ?? [];
@@ -39,8 +43,8 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
   const safe = computeSafeToSpend({
     transactions,
     subscriptions,
-    expectedIncome: settings?.monthlyExpectedIncome ?? 11500,
-    savingsGoal: settings?.savingsGoalMonthly ?? 2000,
+    expectedIncome: settings?.monthlyExpectedIncome ?? 0,
+    savingsGoal: settings?.savingsGoalMonthly ?? 0,
   });
 
   const breakdown = computeCategoryBreakdown(transactions, budgets);
@@ -83,6 +87,12 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
     onNotify(`${pendingReview.length} compra(s) aprovada(s) na fila de revisão.`);
   }
 
+  async function handleConfirmZeroAll() {
+    await clearAllUserData();
+    setConfirmReset(false);
+    onNotify('Todos os números, faturas, gastos e notas foram zerados! Pronto para uso real.');
+  }
+
   return (
     <div className="stack-md">
       <header className="page-header">
@@ -120,8 +130,60 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
             <Sparkles size={16} />
             Perguntar ao Gemini
           </button>
+          <button
+            id="dash-btn-reset-numbers"
+            type="button"
+            className="btn btn-danger"
+            onClick={() => setConfirmReset((v) => !v)}
+          >
+            <RotateCcw size={15} />
+            Zerar números
+          </button>
         </div>
       </header>
+
+      {confirmReset && (
+        <section
+          className="surface-tight"
+          style={{
+            background: 'var(--expense-soft)',
+            borderColor: 'var(--expense)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div>
+            <strong style={{ fontSize: 13.5, color: 'var(--expense)' }}>
+              Zerar todos os números agora?
+            </strong>
+            <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginTop: 2 }}>
+              Apaga lançamentos, notas, notificações e zera faturas/saldos/metas para R$ 0,00 (sua
+              chave do Google Gemini é mantida).
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setConfirmReset(false)}
+            >
+              Cancelar
+            </button>
+            <button
+              id="btn-confirm-zero-all"
+              type="button"
+              className="btn btn-danger btn-sm"
+              style={{ background: 'var(--expense)', color: '#fff' }}
+              onClick={() => void handleConfirmZeroAll()}
+            >
+              Sim, zerar tudo
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Top 4 KPIs (Quicken Simplifi Safe-to-Spend + Destrincha Inflation + Cards) */}
       <section className="grid-kpi" aria-label="Indicadores principais">

@@ -40,11 +40,34 @@ export function SankeyChart({ income, categories, savingsOrRemaining }: SankeyCh
     });
   }
 
-  const totalFlow = Math.max(
+  const rawTotalFlow = Math.max(
     income,
     targets.reduce((s, t) => s + t.amount, 0),
-    1,
   );
+
+  if (rawTotalFlow <= 0 || targets.length === 0) {
+    return (
+      <div
+        style={{
+          padding: '32px 16px',
+          textAlign: 'center',
+          color: 'var(--ink-muted)',
+          background: 'var(--bg-subtle)',
+          borderRadius: 12,
+        }}
+      >
+        <p style={{ fontWeight: 600, color: 'var(--ink-primary)', marginBottom: 4 }}>
+          Fluxo zerado — pronto para seus dados reais
+        </p>
+        <p style={{ fontSize: 12.5 }}>
+          Envie uma foto de Nota Fiscal, capture uma notificação ou lance sua renda em Ajustes para
+          visualizar o fluxo Sankey.
+        </p>
+      </div>
+    );
+  }
+
+  const totalFlow = Math.max(rawTotalFlow, 1);
 
   const svgWidth = 650;
   const leftX = 14;

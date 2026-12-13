@@ -6,6 +6,7 @@ import {
   db,
   exportDatabaseJson,
   importDatabaseJson,
+  resetAllAccountBalances,
   updateSettings,
 } from '../db/database';
 import { ensureSeeded } from '../db/seed';
@@ -18,12 +19,14 @@ interface SettingsPageProps {
 export function SettingsPage({ onNotify }: SettingsPageProps) {
   const importRef = useRef<HTMLInputElement>(null);
   const settings = useLiveQuery(() => db.settings.get('default'));
+  const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const budgets = useLiveQuery(() => db.budgets.toArray(), []) ?? [];
   const learnings = useLiveQuery(() => db.categoryLearnings.toArray(), []) ?? [];
 
-  const [income, setIncome] = useState('11500');
-  const [savingsGoal, setSavingsGoal] = useState('2000');
+  const [income, setIncome] = useState('0');
+  const [savingsGoal, setSavingsGoal] = useState('0');
   const [autoApprove, setAutoApprove] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -40,6 +43,22 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
       autoApproveNotifications: autoApprove,
     });
     onNotify('Metas de renda e poupança atualizadas.');
+  }
+
+  async function updateAccountBalance(id: string, name: string, value: string) {
+    const num = Number(value.replace(',', '.')) || 0;
+    await db.accounts.update(id, { balance: Number(num.toFixed(2)) });
+    onNotify(`Valor de "${name}" atualizado para ${formatBRL(num)}.`);
+  }
+
+  async function zeroSingleAccount(id: string, name: string) {
+    await db.accounts.update(id, { balance: 0 });
+    onNotify(`"${name}" zerado para R$ 0,00.`);
+  }
+
+  async function handleZeroOnlyBalances() {
+    await resetAllAccountBalances();
+    onNotify('Saldos e faturas de todas as contas/cartões foram zerados para R$ 0,00.');
   }
 
   async function updateBudgetLimit(id: string, value: string) {
@@ -93,12 +112,14 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
 
   async function handleResetDemo() {
     await ensureSeeded(true);
+    setConfirmClearAll(false);
     onNotify('Dados de demonstração restaurados.');
   }
 
   async function handleStartFresh() {
     await clearAllUserData();
-    onNotify('Lançamentos e notas limpos. Pronto para começar com seus dados reais!');
+    setConfirmClearAll(false);
+    onNotify('Todos os números, faturas, gastos, notas e metas foram zerados para R$ 0,00!');
   }
 
   return (
@@ -107,11 +128,62 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
         <div>
           <h1 className="page-title">Configurações & Dados Locais</h1>
           <p className="page-subtitle">
-            Seus dados ficam 100% no IndexedDB deste aparelho. Exporte backups ou ajuste suas metas
-            de orçamento.
+            Zere todos os números, ajuste saldos/faturas individuais ou exporte backups do IndexedDB.
           </p>
         </div>
       </header>
+
+      {/* Contas & Cartões — Editar Saldos ou Zerar Faturas */}
+      <section className="surface stack-sm">
+        <div className="surface-header" style={{ marginBottom: 4 }}>
+          <div>
+            <h2 className="surface-title">Saldos de Contas & Faturas de Cartões</h2>
+            <p className="surface-caption">
+              Edite ou zere individualmente qualquer conta ou fatura aberta de cartão.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleZeroOnlyBalances()}
+          >
+            <RotateCcw size={14} />
+            Zerar todos os saldos/faturas
+          </button>
+        </div>
+
+        <div className="row-list">
+          {accounts.map((acc) => (
+            <div key={acc.id} className="row-item" style={{ flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ minWidth: 160, flex: 1 }}>
+                <strong style={{ fontSize: 13.5 }}>{acc.name}</strong>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                  {acc.type === 'credit_card' ? 'Fatura aberta atual (R$)' : 'Saldo atual (R$)'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <input
+                  key={`${acc.id}-${acc.balance}`}
+                  type="number"
+                  step="0.01"
+                  className="input mono"
+                  style={{ width: 126, textAlign: 'right', padding: '6px 9px' }}
+                  defaultValue={acc.balance}
+                  onBlur={(e) => void updateAccountBalance(acc.id, acc.name, e.target.value)}
+                  aria-label={`Valor de ${acc.name}`}
+                />
+                <button
+                  type="button"
+                  className="btn btn-subtle btn-sm"
+                  onClick={() => void zeroSingleAccount(acc.id, acc.name)}
+                >
+                  Zerar
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <section className="grid-2">
         <form onSubmit={saveGeneral} className="surface stack-sm">
@@ -166,9 +238,10 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
         </form>
 
         <div className="surface stack-sm">
-          <h2 className="surface-title">Backup, Exportação & Limpeza</h2>
+          <h2 className="surface-title">Resetar Números & Backup</h2>
           <p className="surface-caption">
-            Como o app é 100% local-first, você tem propriedade total dos seus registros.
+            Zere completamente todos os números para começar com seus gastos reais (sua chave do
+            Google Gemini permanece salva).
           </p>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 6 }}>
             <button type="button" className="btn btn-secondary" onClick={() => void handleExportJson()}>
@@ -210,10 +283,36 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
               <RotateCcw size={15} />
               Restaurar Dados Demo
             </button>
-            <button type="button" className="btn btn-danger" onClick={() => void handleStartFresh()}>
-              <Trash2 size={15} />
-              Limpar Tudo e Começar do Zero
-            </button>
+            {!confirmClearAll ? (
+              <button
+                id="settings-btn-zero-all"
+                type="button"
+                className="btn btn-danger"
+                onClick={() => setConfirmClearAll(true)}
+              >
+                <Trash2 size={15} />
+                Zerar Todos os Números
+              </button>
+            ) : (
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setConfirmClearAll(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  id="settings-btn-confirm-zero-all"
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  style={{ background: 'var(--expense)', color: '#fff' }}
+                  onClick={() => void handleStartFresh()}
+                >
+                  Confirmar: Zerar Tudo p/ R$ 0,00
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </section>

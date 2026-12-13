@@ -206,6 +206,7 @@ export async function clearAllUserData(): Promise<void> {
   await db.transaction(
     'rw',
     [
+      db.accounts,
       db.transactions,
       db.receipts,
       db.receiptItems,
@@ -222,7 +223,21 @@ export async function clearAllUserData(): Promise<void> {
         db.subscriptions.clear(),
         db.aiMessages.clear(),
       ]);
+
+      const accounts = await db.accounts.toArray();
+      await Promise.all(accounts.map((acc) => db.accounts.update(acc.id, { balance: 0 })));
     },
   );
-  await updateSettings({ ...currentSettings, seededDemo: true });
+  await updateSettings({
+    ...currentSettings,
+    monthlyExpectedIncome: 0,
+    savingsGoalMonthly: 0,
+    aiCallsCount: { ocr: 0, notifications: 0, chat: 0 },
+    seededDemo: true,
+  });
+}
+
+export async function resetAllAccountBalances(): Promise<void> {
+  const accounts = await db.accounts.toArray();
+  await Promise.all(accounts.map((acc) => db.accounts.update(acc.id, { balance: 0 })));
 }
