@@ -34,12 +34,13 @@ jobs:
           npm run cap:sync
 
       - name: Decode Release Keystore (consistent Obtainium signing)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
-          echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/android/app/release.jks" >> "$GITHUB_ENV"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.jks
+            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/android/app/release.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Android Release APK
         env:
