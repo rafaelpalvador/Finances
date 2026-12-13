@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Image as ImageIcon,
   Link2,
   Plus,
   QrCode,
@@ -31,6 +32,11 @@ import {
   type ReconciliationCandidate,
 } from '../services/receiptService';
 import {
+  isAndroidApp,
+  pickImageFromNativeGallery,
+  type SharedImagePayload,
+} from '../services/shareBridge';
+import {
   CATEGORY_COLORS,
   EXPENSE_CATEGORIES,
   type ExpenseCategory,
@@ -41,10 +47,18 @@ import { formatDateBR, todayISO } from '../utils/format';
 interface ReceiptsPageProps {
   onNotify: (msg: string) => void;
   onOpenAiConfig: () => void;
+  incomingSharedImage?: SharedImagePayload | null;
+  onConsumeSharedImage?: () => void;
 }
 
-export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
+export function ReceiptsPage({
+  onNotify,
+  onOpenAiConfig,
+  incomingSharedImage,
+  onConsumeSharedImage,
+}: ReceiptsPageProps) {
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const receipts =
@@ -94,56 +108,81 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
     });
   }, [draft?.storeName, draft?.total, draft?.purchaseDate, draft?.currency]);
 
+  async function processImageDataUrl(dataUrl: string, mimeType: string) {
+    setPreviewImage(dataUrl);
+
+    if (!hasGeminiKey) {
+      onNotify(
+        'Foto carregada da Galeria! Configure sua API Key do Google Gemini em "Google AI" para extração automática real, ou preencha os itens abaixo.',
+      );
+      setDraft({
+        storeName: 'Estabelecimento (preencher ou extrair com Gemini)',
+        purchaseDate: todayISO(),
+        currency: primaryCurrency,
+        subtotal: 0,
+        discount: 0,
+        total: 0,
+        extractionEngine: 'manual',
+        items: [
+          {
+            rawName: 'Produto 1',
+            normalizedName: 'Produto 1',
+            quantity: 1,
+            unit: 'UN',
+            unitPrice: 0,
+            discount: 0,
+            totalPrice: 0,
+            category: 'Alimentação & Mercado',
+          },
+        ],
+      });
+      return;
+    }
+
+    setExtracting(true);
+    try {
+      const extracted = await extractReceiptWithGemini(dataUrl, mimeType || 'image/jpeg');
+      setDraft(extracted);
+      onNotify(
+        `Google Gemini extraiu ${extracted.items.length} produto(s) de ${extracted.storeName} em ${extracted.currency}!`,
+      );
+    } catch (err) {
+      onNotify(
+        `Falha ao ler fatura com Gemini: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+      );
+    } finally {
+      setExtracting(false);
+    }
+  }
+
+  // Handle photo shared directly from Android Gallery / Google Photos -> Nexo Finanças
+  useEffect(() => {
+    if (!incomingSharedImage?.dataUrl) return;
+    const payload = incomingSharedImage;
+    onConsumeSharedImage?.();
+    void processImageDataUrl(payload.dataUrl, payload.mimeType || 'image/jpeg');
+  }, [incomingSharedImage]);
+
   async function processImageFile(file: File) {
     const reader = new FileReader();
-    reader.onload = async () => {
+    reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      setPreviewImage(dataUrl);
-
-      if (!hasGeminiKey) {
-        onNotify(
-          'Foto carregada! Configure sua API Key do Google Gemini em "Google AI" para extração automática real, ou preencha os itens abaixo.',
-        );
-        setDraft({
-          storeName: 'Estabelecimento (preencher ou extrair com Gemini)',
-          purchaseDate: todayISO(),
-          currency: primaryCurrency,
-          subtotal: 0,
-          discount: 0,
-          total: 0,
-          extractionEngine: 'manual',
-          items: [
-            {
-              rawName: 'Produto 1',
-              normalizedName: 'Produto 1',
-              quantity: 1,
-              unit: 'UN',
-              unitPrice: 0,
-              discount: 0,
-              totalPrice: 0,
-              category: 'Alimentação & Mercado',
-            },
-          ],
-        });
-        return;
-      }
-
-      setExtracting(true);
-      try {
-        const extracted = await extractReceiptWithGemini(dataUrl, file.type || 'image/jpeg');
-        setDraft(extracted);
-        onNotify(
-          `Google Gemini extraiu ${extracted.items.length} produto(s) de ${extracted.storeName} em ${extracted.currency}!`,
-        );
-      } catch (err) {
-        onNotify(
-          `Falha ao ler fatura com Gemini: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
-        );
-      } finally {
-        setExtracting(false);
+      if (dataUrl) {
+        void processImageDataUrl(dataUrl, file.type || 'image/jpeg');
       }
     };
     reader.readAsDataURL(file);
+  }
+
+  async function handlePickFromGallery() {
+    if (isAndroidApp()) {
+      const picked = await pickImageFromNativeGallery();
+      if (picked?.dataUrl) {
+        await processImageDataUrl(picked.dataUrl, picked.mimeType || 'image/jpeg');
+      }
+      return;
+    }
+    galleryInputRef.current?.click();
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -294,31 +333,49 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
         <div>
           <h1 className="page-title">Scanner de Faturas & Recibos (Multi-Moeda)</h1>
           <p className="page-subtitle">
-            Lê Fatura Simplificada (Portugal €), Paragon (Polônia zł), NFC-e (Brasil R$) e qualquer
-            recibo europeu item a item via Google Gemini.
+            Escolha da Galeria, tire foto na hora ou compartilhe direto da Galeria do celular para o
+            Nexo Finanças.
           </p>
         </div>
         <div className="header-actions">
           {!hasGeminiKey && (
             <button type="button" className="btn btn-secondary" onClick={onOpenAiConfig}>
               <Sparkles size={15} />
-              Inserir Chave Google Gemini
+              Chave Google Gemini
             </button>
           )}
           <button
-            id="btn-upload-nf-photo"
+            id="btn-pick-gallery-photo"
             type="button"
             className="btn btn-primary"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => void handlePickFromGallery()}
+          >
+            <ImageIcon size={16} />
+            Escolher da Galeria
+          </button>
+          <button
+            id="btn-upload-nf-photo"
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => cameraInputRef.current?.click()}
           >
             <Camera size={16} />
-            Tirar / Subir Foto
+            Tirar Foto
           </button>
         </div>
       </header>
 
+      {/* Gallery Picker Input (NO capture attribute!) */}
       <input
-        ref={fileInputRef}
+        ref={galleryInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handleFileChange}
+      />
+      {/* Camera Direct Input */}
+      <input
+        ref={cameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
@@ -337,23 +394,23 @@ export function ReceiptsPage({ onNotify, onOpenAiConfig }: ReceiptsPageProps) {
               }}
               onDragLeave={() => setDragging(false)}
               onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => void handlePickFromGallery()}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+                if (e.key === 'Enter' || e.key === ' ') void handlePickFromGallery();
               }}
             >
               <Upload size={28} color="var(--brand)" />
               <div style={{ fontWeight: 700, fontSize: 15 }}>
                 {extracting
                   ? 'Google Gemini analisando produtos e moeda do recibo...'
-                  : 'Arraste a foto da Fatura / Paragon / NF ou clique para fotografar'}
+                  : 'Toque para escolher uma foto da Galeria (ou arraste aqui)'}
               </div>
               <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 440 }}>
                 {hasGeminiKey
-                  ? 'Gemini Vision ativo: detecta automaticamente a moeda (EUR, PLN, BRL, GBP...), extrai cada produto, traduz/normaliza nomes e faz split por categoria.'
-                  : 'Suporta faturas de Portugal, Polônia, Europa e Brasil. Configure sua chave Google Gemini para extração automática.'}
+                  ? 'Também funciona direto pela Galeria/Google Fotos do Android: toque em Compartilhar → Nexo Finanças!'
+                  : 'Suporta faturas de Portugal (€), Polônia (zł), Europa e Brasil (R$). Você também pode compartilhar uma foto direto da Galeria para o Nexo Finanças!'}
               </p>
             </div>
 

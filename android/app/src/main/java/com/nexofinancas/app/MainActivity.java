@@ -1,5 +1,6 @@
 package com.nexofinancas.app;
 
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
@@ -16,12 +17,12 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NotificationCapturePlugin.class);
+        registerPlugin(ShareIntentPlugin.class);
         super.onCreate(savedInstanceState);
 
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
 
-        // Barra de status clara com ícones escuros (evita sobreposição invisível no Android 15/16)
         View decorView = window.getDecorView();
         decorView.setBackgroundColor(Color.parseColor("#FFFFFF"));
         WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
@@ -30,7 +31,6 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(true);
         }
 
-        // Aplica padding exato das barras do sistema (notificações, notch e barra de gestos)
         View contentView = findViewById(android.R.id.content);
         if (contentView != null) {
             ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
@@ -42,5 +42,15 @@ public class MainActivity extends BridgeActivity {
             });
             ViewCompat.requestApplyInsets(contentView);
         }
+
+        // Processa imagem compartilhada da Galeria quando o app é aberto via Compartilhar
+        ShareIntentPlugin.handleIncomingIntent(this, getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        ShareIntentPlugin.handleIncomingIntent(this, intent);
     }
 }

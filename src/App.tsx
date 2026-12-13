@@ -5,6 +5,10 @@ import { db, getSettings, switchPrimaryCurrency, updateSettings } from './db/dat
 import { ensureSeeded } from './db/seed';
 import { fetchLiveEcbRates, type CurrencyCode } from './services/currencyService';
 import { startNativeNotificationListener } from './services/notificationBridge';
+import {
+  listenForSharedGalleryImages,
+  type SharedImagePayload,
+} from './services/shareBridge';
 import { DashboardPage } from './pages/DashboardPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ReceiptsPage } from './pages/ReceiptsPage';
@@ -18,6 +22,7 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [toast, setToast] = useState<string | null>(null);
+  const [sharedImage, setSharedImage] = useState<SharedImagePayload | null>(null);
 
   const settings = useLiveQuery(() => db.settings.get('default'));
   const pendingReviewCount =
@@ -38,12 +43,13 @@ export function App() {
 
   useEffect(() => {
     let cleanupListener: (() => void) | undefined;
+    let cleanupShare: (() => void) | undefined;
 
     void (async () => {
       await ensureSeeded(false);
       setReady(true);
 
-      // Gentle background ECB exchange-rate refresh once per day (silent offline fallback)
+      // Gentle background ECB exchange-rate refresh once per day
       try {
         const s = await getSettings();
         if (s.ratesUpdatedAt !== todayISO()) {
@@ -54,16 +60,23 @@ export function App() {
           });
         }
       } catch {
-        // Offline or network restricted — bundled reference ECB rates remain active
+        // Offline or network restricted — bundled reference rates remain active
       }
 
       cleanupListener = await startNativeNotificationListener((count) => {
         notify(`${count} nova(s) notificação(ões) bancária(s) capturada(s) automaticamente.`);
       });
+
+      cleanupShare = await listenForSharedGalleryImages((img) => {
+        setSharedImage(img);
+        setActiveTab('receipts');
+        notify('Foto recebida da Galeria! Abrindo leitura da fatura...');
+      });
     })();
 
     return () => {
       if (cleanupListener) cleanupListener();
+      if (cleanupShare) cleanupShare();
     };
   }, [notify]);
 
@@ -111,11 +124,20 @@ export function App() {
         onToggleTheme={() => void toggleTheme()}
       >
         {activeTab === 'dashboard' && (
-          <DashboardPage onNavigate={setActiveTab} onNotify={notify} />
+          <DashboardPage
+            onNavigate={setActiveTab}
+            onNotify={notify}
+            onChangeCurrency={(c) => void handleChangeCurrency(c)}
+          />
         )}
         {activeTab === 'notifications' && <NotificationsPage onNotify={notify} />}
         {activeTab === 'receipts' && (
-          <ReceiptsPage onNotify={notify} onOpenAiConfig={() => setActiveTab('ai')} />
+          <ReceiptsPage
+            onNotify={notify}
+            onOpenAiConfig={() => setActiveTab('ai')}
+            incomingSharedImage={sharedImage}
+            onConsumeSharedImage={() => setSharedImage(null)}
+          />
         )}
         {activeTab === 'inflation' && <InflationPage />}
         {activeTab === 'cards' && <CardsAndTransactionsPage onNotify={notify} />}

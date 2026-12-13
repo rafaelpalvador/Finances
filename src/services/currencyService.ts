@@ -17,26 +17,28 @@ export interface CurrencyMeta {
   code: CurrencyCode;
   name: string;
   symbol: string;
+  symbolAfter?: boolean;
   flag: string;
-  locale: string;
   decimals: number;
 }
 
 export const SUPPORTED_CURRENCIES: CurrencyMeta[] = [
-  { code: 'EUR', name: 'Euro (Portugal / UE)', symbol: '€', flag: '🇪🇺', locale: 'pt-PT', decimals: 2 },
-  { code: 'PLN', name: 'Złoty Polonês (Polônia)', symbol: 'zł', flag: '🇵🇱', locale: 'pl-PL', decimals: 2 },
-  { code: 'BRL', name: 'Real Brasileiro (Brasil)', symbol: 'R$', flag: '🇧🇷', locale: 'pt-BR', decimals: 2 },
-  { code: 'GBP', name: 'Libra Esterlina (Reino Unido)', symbol: '£', flag: '🇬🇧', locale: 'en-GB', decimals: 2 },
-  { code: 'USD', name: 'Dólar Americano (EUA)', symbol: '$', flag: '🇺🇸', locale: 'en-US', decimals: 2 },
-  { code: 'CHF', name: 'Franco Suíço (Suíça)', symbol: 'CHF', flag: '🇨🇭', locale: 'de-CH', decimals: 2 },
-  { code: 'CZK', name: 'Coroa Tcheca (Rep. Tcheca)', symbol: 'Kč', flag: '🇨🇿', locale: 'cs-CZ', decimals: 2 },
-  { code: 'HUF', name: 'Forint Húngaro (Hungria)', symbol: 'Ft', flag: '🇭🇺', locale: 'hu-HU', decimals: 0 },
-  { code: 'SEK', name: 'Coroa Sueca (Suécia)', symbol: 'kr', flag: '🇸🇪', locale: 'sv-SE', decimals: 2 },
-  { code: 'DKK', name: 'Coroa Dinamarquesa (Dinamarca)', symbol: 'kr', flag: '🇩🇰', locale: 'da-DK', decimals: 2 },
-  { code: 'NOK', name: 'Coroa Norueguesa (Noruega)', symbol: 'kr', flag: '🇳🇴', locale: 'nb-NO', decimals: 2 },
-  { code: 'CAD', name: 'Dólar Canadense (Canadá)', symbol: 'C$', flag: '🇨🇦', locale: 'en-CA', decimals: 2 },
-  { code: 'JPY', name: 'Iene Japonês (Japão)', symbol: '¥', flag: '🇯🇵', locale: 'ja-JP', decimals: 0 },
+  { code: 'EUR', name: 'Euro (Portugal / UE)', symbol: '€', flag: '🇪🇺', decimals: 2 },
+  { code: 'PLN', name: 'Złoty Polonês (Polônia)', symbol: 'zł', symbolAfter: true, flag: '🇵🇱', decimals: 2 },
+  { code: 'BRL', name: 'Real Brasileiro (Brasil)', symbol: 'R$', flag: '🇧🇷', decimals: 2 },
+  { code: 'GBP', name: 'Libra Esterlina (Reino Unido)', symbol: '£', flag: '🇬🇧', decimals: 2 },
+  { code: 'USD', name: 'Dólar Americano (EUA)', symbol: '$', flag: '🇺🇸', decimals: 2 },
+  { code: 'CHF', name: 'Franco Suíço (Suíça)', symbol: 'CHF', flag: '🇨🇭', decimals: 2 },
+  { code: 'CZK', name: 'Coroa Tcheca (Rep. Tcheca)', symbol: 'Kč', symbolAfter: true, flag: '🇨🇿', decimals: 2 },
+  { code: 'HUF', name: 'Forint Húngaro (Hungria)', symbol: 'Ft', symbolAfter: true, flag: '🇭🇺', decimals: 0 },
+  { code: 'SEK', name: 'Coroa Sueca (Suécia)', symbol: 'kr', symbolAfter: true, flag: '🇸🇪', decimals: 2 },
+  { code: 'DKK', name: 'Coroa Dinamarquesa (Dinamarca)', symbol: 'kr', symbolAfter: true, flag: '🇩🇰', decimals: 2 },
+  { code: 'NOK', name: 'Coroa Norueguesa (Noruega)', symbol: 'kr', symbolAfter: true, flag: '🇳🇴', decimals: 2 },
+  { code: 'CAD', name: 'Dólar Canadense (Canadá)', symbol: 'C$', flag: '🇨🇦', decimals: 2 },
+  { code: 'JPY', name: 'Iene Japonês (Japão)', symbol: '¥', flag: '🇯🇵', decimals: 0 },
 ];
+
+export const QUICK_CURRENCIES: CurrencyCode[] = ['EUR', 'PLN', 'BRL', 'GBP', 'USD'];
 
 export const CURRENCY_MAP: Record<CurrencyCode, CurrencyMeta> = SUPPORTED_CURRENCIES.reduce(
   (acc, cur) => {
@@ -48,8 +50,6 @@ export const CURRENCY_MAP: Record<CurrencyCode, CurrencyMeta> = SUPPORTED_CURREN
 
 /**
  * Taxas de referência offline com base 1 EUR = X moeda.
- * Podem ser atualizadas com 1 clique via API oficial gratuita do BCE (Frankfurter)
- * ou editadas manualmente pelo usuário em Ajustes.
  */
 export const DEFAULT_EUR_RATES: Record<CurrencyCode, number> = {
   EUR: 1,
@@ -72,7 +72,10 @@ export function isSupportedCurrency(code: string | undefined): code is CurrencyC
   return Object.prototype.hasOwnProperty.call(CURRENCY_MAP, code.toUpperCase());
 }
 
-export function normalizeCurrencyCode(raw: string | undefined, fallback: CurrencyCode = 'EUR'): CurrencyCode {
+export function normalizeCurrencyCode(
+  raw: string | undefined,
+  fallback: CurrencyCode = 'EUR',
+): CurrencyCode {
   if (!raw) return fallback;
   const up = raw.trim().toUpperCase();
   if (isSupportedCurrency(up)) return up;
@@ -105,44 +108,72 @@ export function convertCurrency(
   return inEur * toPerEur;
 }
 
+/**
+ * Formatação consistente em português para todas as 13 moedas (sempre com separador de milhar
+ * consistente em qualquer WebView Android: "€ 1.457,31", "14.484,00 zł", "R$ 1.250,00").
+ */
 export function formatMoney(
   value: number,
   currency: CurrencyCode = 'EUR',
 ): string {
   const meta = CURRENCY_MAP[currency] ?? CURRENCY_MAP.EUR;
-  try {
-    return new Intl.NumberFormat(meta.locale, {
-      style: 'currency',
-      currency: meta.code,
-      minimumFractionDigits: meta.decimals,
-      maximumFractionDigits: meta.decimals,
-    }).format(Number.isFinite(value) ? value : 0);
-  } catch {
-    return `${meta.symbol} ${(Number.isFinite(value) ? value : 0).toFixed(meta.decimals)}`;
+  const safe = Number.isFinite(value) ? value : 0;
+  const negative = safe < 0;
+  const absFormatted = new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: meta.decimals,
+    maximumFractionDigits: meta.decimals,
+  }).format(Math.abs(safe));
+
+  const sign = negative ? '-' : '';
+  return meta.symbolAfter
+    ? `${sign}${absFormatted} ${meta.symbol}`
+    : `${sign}${meta.symbol} ${absFormatted}`;
+}
+
+function mergeRatesMap(rawRates: Record<string, number> | undefined): Record<CurrencyCode, number> {
+  const merged: Record<CurrencyCode, number> = { ...DEFAULT_EUR_RATES, EUR: 1 };
+  if (!rawRates) return merged;
+  for (const cur of SUPPORTED_CURRENCIES) {
+    if (cur.code === 'EUR') continue;
+    const val = rawRates[cur.code];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      merged[cur.code] = Number(val.toFixed(4));
+    }
   }
+  return merged;
 }
 
 export async function fetchLiveEcbRates(): Promise<{
   rates: Record<CurrencyCode, number>;
   date: string;
 }> {
-  const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR');
-  if (!res.ok) {
-    throw new Error(`Erro ao consultar taxas BCE (HTTP ${res.status})`);
-  }
-  const data = (await res.json()) as { date?: string; rates?: Record<string, number> };
-  const merged: Record<CurrencyCode, number> = { ...DEFAULT_EUR_RATES, EUR: 1 };
-  if (data.rates) {
-    for (const cur of SUPPORTED_CURRENCIES) {
-      if (cur.code === 'EUR') continue;
-      const val = data.rates[cur.code];
-      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-        merged[cur.code] = Number(val.toFixed(4));
+  // Primary: ECB / Frankfurter
+  try {
+    const res = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR');
+    if (res.ok) {
+      const data = (await res.json()) as { date?: string; rates?: Record<string, number> };
+      if (data.rates) {
+        return {
+          rates: mergeRatesMap(data.rates),
+          date: data.date ?? new Date().toISOString().slice(0, 10),
+        };
       }
     }
+  } catch {
+    // Fall through to secondary provider
   }
+
+  // Secondary fallback: Open Exchange Rate API (EUR base, no API key needed)
+  const fallbackRes = await fetch('https://open.er-api.com/v6/latest/EUR');
+  if (!fallbackRes.ok) {
+    throw new Error(`Erro ao consultar câmbio (HTTP ${fallbackRes.status})`);
+  }
+  const fallbackData = (await fallbackRes.json()) as {
+    rates?: Record<string, number>;
+    time_last_update_utc?: string;
+  };
   return {
-    rates: merged,
-    date: data.date ?? new Date().toISOString().slice(0, 10),
+    rates: mergeRatesMap(fallbackData.rates),
+    date: new Date().toISOString().slice(0, 10),
   };
 }

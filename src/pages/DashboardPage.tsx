@@ -17,8 +17,11 @@ import {
 } from '../services/analyticsService';
 import {
   convertCurrency,
+  CURRENCY_MAP,
   DEFAULT_EUR_RATES,
   formatMoney,
+  QUICK_CURRENCIES,
+  SUPPORTED_CURRENCIES,
   type CurrencyCode,
 } from '../services/currencyService';
 import {
@@ -27,16 +30,21 @@ import {
   type ExpenseCategory,
   type Transaction,
 } from '../types/finance';
-import { formatShortDateBR, normalizeText } from '../utils/format';
+import { formatShortDateBR, normalizeText, todayISO } from '../utils/format';
 import { SankeyChart } from '../components/SankeyChart';
 import type { NavTab } from '../components/Layout';
 
 interface DashboardPageProps {
   onNavigate: (tab: NavTab) => void;
   onNotify: (msg: string) => void;
+  onChangeCurrency: (currency: CurrencyCode) => void;
 }
 
-export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
+export function DashboardPage({
+  onNavigate,
+  onNotify,
+  onChangeCurrency,
+}: DashboardPageProps) {
   const [confirmReset, setConfirmReset] = useState(false);
 
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
@@ -73,9 +81,33 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
       0,
     );
 
-  const distinctCurrencies = new Set(
-    [...accounts.map((a) => a.currency), ...transactions.map((t) => t.currency)].filter(Boolean),
+  // Per-currency native summary (accounts + monthly spend) so European multi-currency life is always transparent
+  const currentMonth = todayISO().slice(0, 7);
+  const activeCurrencyCodes = Array.from(
+    new Set<CurrencyCode>([
+      primaryCurrency,
+      ...accounts.map((a) => a.currency ?? primaryCurrency),
+      ...transactions.map((t) => t.currency ?? primaryCurrency),
+    ]),
   );
+
+  const walletByCurrency = activeCurrencyCodes.map((cur) => {
+    const checkingTotal = accounts
+      .filter((a) => (a.currency ?? primaryCurrency) === cur && a.type !== 'credit_card')
+      .reduce((s, a) => s + a.balance, 0);
+    const cardTotal = accounts
+      .filter((a) => (a.currency ?? primaryCurrency) === cur && a.type === 'credit_card')
+      .reduce((s, a) => s + a.balance, 0);
+    const spentMonth = transactions
+      .filter(
+        (t) =>
+          t.type === 'expense' &&
+          t.date.startsWith(currentMonth) &&
+          (t.currency ?? primaryCurrency) === cur,
+      )
+      .reduce((s, t) => s + t.amount, 0);
+    return { cur, checkingTotal, cardTotal, spentMonth };
+  });
 
   const accountMap = new Map(accounts.map((a) => [a.id, a]));
 
@@ -118,9 +150,9 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
         <div>
           <h1 className="page-title">Visão Geral</h1>
           <p className="page-subtitle">
-            Totais consolidados em <strong>{primaryCurrency}</strong>
-            {distinctCurrencies.size > 1
-              ? ` (${distinctCurrencies.size} moedas convertidas automaticamente)`
+            Exibindo consolidado em <strong>{CURRENCY_MAP[primaryCurrency]?.flag} {primaryCurrency}</strong>
+            {activeCurrencyCodes.length > 1
+              ? ` · ${activeCurrencyCodes.length} moedas ativas`
               : ' · Fluxo de caixa, notificações e faturas.'}
           </p>
         </div>
@@ -163,6 +195,101 @@ export function DashboardPage({ onNavigate, onNotify }: DashboardPageProps) {
           </button>
         </div>
       </header>
+
+      {/* Multi-Currency Switcher & Native Balances Strip */}
+      <section className="surface-tight stack-sm" aria-label="Carteira Multi-Moeda">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-secondary)', marginRight: 2 }}>
+              Moeda:
+            </span>
+            {QUICK_CURRENCIES.map((code) => {
+              const meta = CURRENCY_MAP[code];
+              const isSelected = primaryCurrency === code;
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-subtle'}`}
+                  onClick={() => onChangeCurrency(code)}
+                >
+                  {meta.flag} {code}
+                </button>
+              );
+            })}
+            <select
+              className="select"
+              style={{ width: 'auto', padding: '5px 8px', fontSize: 12 }}
+              value={primaryCurrency}
+              onChange={(e) => onChangeCurrency(e.target.value as CurrencyCode)}
+              aria-label="Outras moedas"
+            >
+              {SUPPORTED_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.flag} {c.code} ({c.symbol})
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="btn btn-subtle btn-sm"
+            onClick={() => onNavigate('settings')}
+          >
+            Taxas & Contas →
+          </button>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+            gap: 8,
+          }}
+        >
+          {walletByCurrency.map((w) => {
+            const meta = CURRENCY_MAP[w.cur];
+            return (
+              <div
+                key={w.cur}
+                style={{
+                  padding: '9px 11px',
+                  borderRadius: 9,
+                  background: w.cur === primaryCurrency ? 'var(--brand-soft)' : 'var(--bg-subtle)',
+                  cursor: 'pointer',
+                }}
+                onClick={() => onChangeCurrency(w.cur)}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: 12.5 }}>
+                    {meta?.flag} {w.cur}
+                  </strong>
+                  <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                    Gasto mês: <strong className="mono">{formatMoney(w.spentMonth, w.cur)}</strong>
+                  </span>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 3 }}>
+                  Saldo: <strong className="mono">{formatMoney(w.checkingTotal, w.cur)}</strong>
+                  {w.cardTotal > 0 ? (
+                    <span>
+                      {' '}
+                      · Fatura: <strong className="mono">{formatMoney(w.cardTotal, w.cur)}</strong>
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       {confirmReset && (
         <section

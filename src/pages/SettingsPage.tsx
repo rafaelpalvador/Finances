@@ -455,6 +455,19 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
                   >
                     Zerar
                   </button>
+                  {accounts.length > 1 && (
+                    <button
+                      type="button"
+                      className="btn-icon"
+                      title="Excluir conta/cartão"
+                      onClick={() => {
+                        void db.accounts.delete(acc.id);
+                        onNotify(`Conta "${acc.name}" removida.`);
+                      }}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </div>
               </div>
             );
