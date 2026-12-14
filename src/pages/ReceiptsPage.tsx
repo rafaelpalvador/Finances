@@ -36,6 +36,7 @@ import {
   decodeQrFromImageDataUrl,
   parseFiscalQrCode,
 } from '../services/qrFiscalParser';
+import { scanQrNative } from '../services/qrScannerBridge';
 import { QrScannerModal } from '../components/QrScannerModal';
 import {
   isAndroidApp,
@@ -300,9 +301,22 @@ export function ReceiptsPage({
     onNotify(`Fatura de teste "${presetDraft.storeName}" (${presetDraft.currency}) carregada.`);
   }
 
+  async function handleOpenQrScanner() {
+    if (isAndroidApp()) {
+      const res = await scanQrNative();
+      if (res.cancelled) return;
+      if (res.rawValue) {
+        applyQrString(res.rawValue, 'QR Code escaneado');
+        return;
+      }
+      // Native Play Services scanner unavailable/still downloading -> seamlessly open fixed live/photo modal
+    }
+    setQrScannerOpen(true);
+  }
+
   function handleQrParse() {
     if (!qrInput.trim()) {
-      setQrScannerOpen(true);
+      void handleOpenQrScanner();
       return;
     }
     applyQrString(qrInput);
@@ -415,7 +429,7 @@ export function ReceiptsPage({
             id="btn-scan-qr-live"
             type="button"
             className="btn btn-primary"
-            onClick={() => setQrScannerOpen(true)}
+            onClick={() => void handleOpenQrScanner()}
           >
             <QrCode size={16} />
             Escanear QR Code
@@ -511,7 +525,7 @@ export function ReceiptsPage({
                   className="btn btn-primary btn-sm"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setQrScannerOpen(true);
+                    void handleOpenQrScanner();
                   }}
                 >
                   <QrCode size={14} />

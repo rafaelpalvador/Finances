@@ -14,6 +14,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const handledRef = useRef(false);
@@ -55,7 +56,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraState('error');
         setErrorMsg(
-          'Câmera ao vivo indisponível neste navegador. Use "Ler QR de uma Foto" abaixo ou cole o texto do QR.',
+          'Câmera ao vivo indisponível neste navegador. Use "Tirar Foto do QR" ou "Ler QR da Galeria" abaixo.',
         );
         return;
       }
@@ -80,11 +81,42 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
           return;
         }
 
+        // Request continuous autofocus when supported by the Android camera driver
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack?.applyConstraints) {
+          try {
+            await videoTrack.applyConstraints({
+              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+            });
+          } catch {
+            // Optional constraint — ignore on devices without focusMode
+          }
+        }
+
         streamRef.current = stream;
         const video = videoRef.current;
         if (!video) return;
+
+        // IMPORTANT: Keep <video> rendered (never display:none!) so Android WebView decodes frames
         video.srcObject = stream;
+        video.muted = true;
+        video.playsInline = true;
         video.setAttribute('playsinline', 'true');
+        video.setAttribute('autoplay', 'true');
+
+        await new Promise<void>((resolve) => {
+          if (video.readyState >= 1) {
+            resolve();
+            return;
+          }
+          const onReady = () => {
+            video.removeEventListener('loadedmetadata', onReady);
+            resolve();
+          };
+          video.addEventListener('loadedmetadata', onReady, { once: true });
+          setTimeout(resolve, 1200);
+        });
+
         await video.play();
         if (cancelled) return;
         setCameraState('active');
@@ -101,11 +133,13 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
           : null;
 
         let lastScanTs = 0;
+        let frameCount = 0;
 
         const scanFrame = async (ts: number) => {
           if (cancelled || handledRef.current) return;
-          if (ts - lastScanTs >= 140 && video.readyState >= video.HAVE_CURRENT_DATA) {
+          if (ts - lastScanTs >= 150 && video.readyState >= video.HAVE_CURRENT_DATA) {
             lastScanTs = ts;
+            frameCount += 1;
             let detectedText: string | null = null;
 
             if (nativeDetector) {
@@ -113,7 +147,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
                 const hits = await nativeDetector.detect(video);
                 detectedText = hits.find((h) => h.rawValue?.trim())?.rawValue?.trim() ?? null;
               } catch {
-                // Fallback to jsQR below
+                // Fall through to jsQR
               }
             }
 
@@ -122,16 +156,29 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
               const vw = video.videoWidth;
               const vh = video.videoHeight;
               if (canvas && vw > 0 && vh > 0) {
-                const scale = Math.min(1, 720 / Math.max(vw, vh));
-                const w = Math.max(1, Math.round(vw * scale));
-                const h = Math.max(1, Math.round(vh * scale));
-                if (canvas.width !== w) canvas.width = w;
-                if (canvas.height !== h) canvas.height = h;
                 const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 if (ctx) {
-                  ctx.drawImage(video, 0, 0, w, h);
+                  // Alternate full-frame and center-crop high-res scans so dense AT receipt QR codes decode cleanly
+                  const useCenterCrop = frameCount % 2 === 0;
+                  let sx = 0;
+                  let sy = 0;
+                  let sw = vw;
+                  let sh = vh;
+                  if (useCenterCrop) {
+                    const cropSize = Math.round(Math.min(vw, vh) * 0.72);
+                    sx = Math.round((vw - cropSize) / 2);
+                    sy = Math.round((vh - cropSize) / 2);
+                    sw = cropSize;
+                    sh = cropSize;
+                  }
+                  const scale = Math.min(1, 960 / Math.max(sw, sh));
+                  const w = Math.max(1, Math.round(sw * scale));
+                  const h = Math.max(1, Math.round(sh * scale));
+                  if (canvas.width !== w) canvas.width = w;
+                  if (canvas.height !== h) canvas.height = h;
+                  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
                   const imgData = ctx.getImageData(0, 0, w, h);
-                  const res = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+                  const res = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
                   if (res?.data?.trim()) {
                     detectedText = res.data.trim();
                   }
@@ -163,11 +210,11 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
         const msg = err instanceof Error ? err.message : '';
         if (/permission|denied|notallowed/i.test(msg)) {
           setErrorMsg(
-            'Permissão de câmera negada. Libere a câmera nas configurações do Android ou toque em "Ler QR de uma Foto" abaixo.',
+            'Permissão de câmera negada. Libere a câmera nas configurações do Android ou use "Tirar Foto do QR" / "Galeria" abaixo.',
           );
         } else {
           setErrorMsg(
-            'Não foi possível iniciar a câmera neste aparelho. Use "Ler QR de uma Foto" abaixo para ler um QR da Galeria.',
+            'Não foi possível iniciar o vídeo ao vivo. Use "Tirar Foto do QR" ou "Ler QR da Galeria" abaixo — funciona 100% offline.',
           );
         }
       }
@@ -192,7 +239,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
         onDetected(text);
       } else {
         setErrorMsg(
-          'Nenhum QR Code nítido encontrado nesta foto. Aproxime mais do QR Code ou use a opção "Enviar Foto" com Google Gemini.',
+          'Nenhum QR Code nítido encontrado nesta foto. Aproxime mais do QR Code ou envie a foto da fatura para o Google Gemini.',
         );
       }
     } catch {
@@ -281,7 +328,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
 
         <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', marginTop: -8 }}>
           Aponte a câmera para o QR Code da fatura (Portugal AT / e-Fatura, Brasil NFC-e / SAT /
-          PIX ou Europa SEPA). Leitura 100% offline.
+          PIX ou Europa SEPA) ou tire uma foto direta do QR.
         </p>
 
         <div
@@ -298,13 +345,17 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
         >
           <video
             ref={videoRef}
+            autoPlay
             muted
             playsInline
             style={{
+              position: 'absolute',
+              inset: 0,
               width: '100%',
               height: '100%',
               objectFit: 'cover',
-              display: cameraState === 'active' ? 'block' : 'none',
+              opacity: cameraState === 'active' ? 1 : 0,
+              transition: 'opacity 180ms ease',
             }}
           />
           <canvas ref={canvasRef} style={{ display: 'none' }} />
@@ -313,7 +364,8 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
             <div
               aria-hidden="true"
               style={{
-                position: 'absolute',
+                position: 'relative',
+                zIndex: 2,
                 width: '62%',
                 aspectRatio: '1 / 1',
                 maxWidth: 220,
@@ -326,7 +378,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
           )}
 
           {cameraState === 'starting' && (
-            <div style={{ textAlign: 'center', color: '#e5e5ea', padding: 18 }}>
+            <div style={{ position: 'relative', zIndex: 2, textAlign: 'center', color: '#e5e5ea', padding: 18 }}>
               <Camera size={28} style={{ marginBottom: 8, opacity: 0.85 }} />
               <div style={{ fontSize: 13.5, fontWeight: 600 }}>Iniciando câmera traseira...</div>
               <div style={{ fontSize: 12, opacity: 0.72, marginTop: 4 }}>
@@ -336,7 +388,7 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
           )}
 
           {cameraState === 'error' && (
-            <div style={{ textAlign: 'center', color: '#e5e5ea', padding: 18 }}>
+            <div style={{ position: 'relative', zIndex: 2, textAlign: 'center', color: '#e5e5ea', padding: 18 }}>
               <QrCode size={28} style={{ marginBottom: 8, opacity: 0.85 }} />
               <div style={{ fontSize: 13, lineHeight: 1.45, opacity: 0.9 }}>
                 {errorMsg || 'Câmera indisponível neste momento.'}
@@ -368,6 +420,14 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
         )}
 
         <input
+          ref={cameraPhotoInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          style={{ display: 'none' }}
+          onChange={handleFileInput}
+        />
+        <input
           ref={fileInputRef}
           type="file"
           accept="image/*"
@@ -379,14 +439,24 @@ export function QrScannerModal({ open, onClose, onDetected }: QrScannerModalProp
           <button
             type="button"
             className="btn btn-primary"
-            style={{ flex: '1 1 180px' }}
+            style={{ flex: '1 1 150px' }}
+            disabled={decodingImage}
+            onClick={() => cameraPhotoInputRef.current?.click()}
+          >
+            <Camera size={15} />
+            {decodingImage ? 'Lendo QR...' : 'Tirar Foto do QR'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ flex: '1 1 150px' }}
             disabled={decodingImage}
             onClick={() => void handlePickPhotoForQr()}
           >
             <ImageIcon size={15} />
-            {decodingImage ? 'Lendo QR da foto...' : 'Ler QR de uma Foto'}
+            Ler QR da Galeria
           </button>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
+          <button type="button" className="btn btn-subtle" onClick={onClose}>
             Fechar
           </button>
         </div>

@@ -23,9 +23,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NotificationCapturePlugin.class);
         registerPlugin(ShareIntentPlugin.class);
         registerPlugin(SystemThemePlugin.class);
+        registerPlugin(QrScannerPlugin.class);
         super.onCreate(savedInstanceState);
 
         clearWebViewCacheOnUpgrade();
+        QrScannerPlugin.ensureModuleInstalled(this);
 
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
