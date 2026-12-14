@@ -1,76 +1,85 @@
 :root {
-  --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter',
+    'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter',
+    'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', SFMono-Regular, monospace;
 
-  /* Warm Alabaster & Forest Emerald Editorial Palette */
-  --bg-canvas: #f6f6f3;
+  /* Apple-style neutral canvas with a deep emerald brand */
+  --bg-canvas: #f5f5f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #efeee9;
-  --bg-hover: #f3f2ed;
+  --bg-subtle: #f0f0f2;
+  --bg-hover: #ececf0;
+  --bg-glass: rgba(251, 251, 253, 0.72);
 
-  --border-hairline: #e5e3dc;
-  --border-strong: #d3d0c7;
+  --border-hairline: rgba(0, 0, 0, 0.07);
+  --border-strong: rgba(0, 0, 0, 0.14);
 
-  --ink-primary: #141619;
-  --ink-secondary: #535962;
-  --ink-muted: #7f858f;
+  --ink-primary: #1d1d1f;
+  --ink-secondary: #515154;
+  --ink-muted: #86868b;
 
-  --brand: #0f6a4b;
-  --brand-hover: #0b533a;
-  --brand-soft: #e9f5f0;
-  --brand-ink: #0b4f38;
+  --brand: #0a7a55;
+  --brand-hover: #086647;
+  --brand-soft: rgba(10, 122, 85, 0.1);
+  --brand-ink: #075c3f;
+  --brand-gradient: linear-gradient(135deg, #0e9f6e 0%, #0a7a55 55%, #075c3f 100%);
 
-  --expense: #c2412c;
-  --expense-soft: #fdf0ed;
+  --expense: #d70015;
+  --expense-soft: rgba(215, 0, 21, 0.08);
 
-  --warning: #a86c10;
-  --warning-soft: #fcf4e3;
+  --warning: #b25000;
+  --warning-soft: rgba(255, 149, 0, 0.14);
 
-  --info: #1f5f8b;
-  --info-soft: #ebf3f9;
+  --info: #0066cc;
+  --info-soft: rgba(0, 102, 204, 0.09);
 
-  --shadow-xs: 0 1px 2px rgba(20, 22, 25, 0.04);
-  --shadow-sm: 0 2px 8px rgba(20, 22, 25, 0.05), 0 1px 2px rgba(20, 22, 25, 0.03);
-  --shadow-md: 0 10px 28px rgba(20, 22, 25, 0.08), 0 2px 6px rgba(20, 22, 25, 0.04);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 12px 36px rgba(0, 0, 0, 0.1), 0 3px 10px rgba(0, 0, 0, 0.05);
+  --shadow-brand: 0 6px 18px rgba(10, 122, 85, 0.28);
 
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
   --radius-pill: 999px;
 
-  --sidebar-width: 248px;
-  --transition-fast: 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --sidebar-width: 252px;
+  --transition-fast: 180ms cubic-bezier(0.25, 0.8, 0.25, 1);
+  --transition-spring: 320ms cubic-bezier(0.22, 1.2, 0.36, 1);
 }
 
 [data-theme='dark'] {
-  --bg-canvas: #101214;
-  --bg-surface: #171a1e;
-  --bg-subtle: #20242a;
-  --bg-hover: #252a31;
+  --bg-canvas: #000000;
+  --bg-surface: #1c1c1e;
+  --bg-subtle: #2c2c2e;
+  --bg-hover: #3a3a3c;
+  --bg-glass: rgba(28, 28, 30, 0.72);
 
-  --border-hairline: #282d35;
-  --border-strong: #373e48;
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.18);
 
-  --ink-primary: #f2f4f7;
-  --ink-secondary: #adb5bf;
-  --ink-muted: #7a8390;
+  --ink-primary: #f5f5f7;
+  --ink-secondary: #d6d6da;
+  --ink-muted: #98989f;
 
-  --brand: #27ab7d;
-  --brand-hover: #20936b;
-  --brand-soft: rgba(39, 171, 125, 0.14);
-  --brand-ink: #6ce0b7;
+  --brand: #30d158;
+  --brand-hover: #28b84c;
+  --brand-soft: rgba(48, 209, 88, 0.16);
+  --brand-ink: #5ee08a;
+  --brand-gradient: linear-gradient(135deg, #34e06a 0%, #1fae52 55%, #128a42 100%);
 
-  --expense: #ea6c56;
-  --expense-soft: rgba(234, 108, 86, 0.14);
+  --expense: #ff6961;
+  --expense-soft: rgba(255, 69, 58, 0.16);
 
-  --warning: #e0a53c;
-  --warning-soft: rgba(224, 165, 60, 0.15);
+  --warning: #ffb340;
+  --warning-soft: rgba(255, 159, 10, 0.18);
 
-  --info: #5ca4d6;
-  --info-soft: rgba(92, 164, 214, 0.15);
+  --info: #409cff;
+  --info-soft: rgba(10, 132, 255, 0.18);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 14px 32px rgba(0, 0, 0, 0.45);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.6);
+  --shadow-brand: 0 6px 18px rgba(48, 209, 88, 0.25);
 }

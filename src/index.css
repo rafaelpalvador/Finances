@@ -872,3 +872,410 @@ textarea {
     right: 16px;
   }
 }
+
+/* ============================================================
+   Redesign v1.4 — linguagem visual estilo Apple
+   Vidro fosco, cartões suaves, pílulas e micro-interações.
+   Apenas apresentação: nenhuma regra de negócio é afetada.
+   ============================================================ */
+
+::selection {
+  background: var(--brand-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+body {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  text-rendering: optimizeLegibility;
+}
+
+/* Entrada suave do conteúdo a cada troca de aba */
+.main-content > * {
+  animation: pageIn 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pageIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .main-content > *,
+  .toast {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Sidebar em vidro fosco */
+.sidebar {
+  background: var(--bg-glass);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  padding: 24px 14px;
+}
+
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--brand-gradient);
+  box-shadow: var(--shadow-brand);
+  font-size: 19px;
+}
+
+.brand-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.nav-item {
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+
+.nav-item.active {
+  background: var(--brand-soft);
+  box-shadow: inset 0 0 0 1px var(--border-hairline);
+}
+
+.ai-status-chip {
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+/* Título de página grande, como nos apps da Apple */
+.page-header {
+  margin-bottom: 28px;
+}
+
+.page-title {
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -0.032em;
+  line-height: 1.12;
+}
+
+.page-subtitle {
+  font-size: 15px;
+  color: var(--ink-muted);
+  margin-top: 6px;
+}
+
+/* Cartões: sem borda dura, sombra difusa, cantos generosos */
+.surface {
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 24px;
+}
+
+.surface-tight {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-xs);
+}
+
+.surface-title {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.kpi-card {
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 20px 22px;
+  gap: 8px;
+  transition: transform var(--transition-spring), box-shadow var(--transition-fast);
+}
+
+.kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.kpi-label {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--ink-muted);
+}
+
+.kpi-value {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+.kpi-meta {
+  font-size: 13px;
+}
+
+/* Botões em pílula */
+.btn {
+  border-radius: var(--radius-pill);
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-primary {
+  background: var(--brand-gradient);
+  box-shadow: var(--shadow-brand);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--brand-gradient);
+  filter: brightness(1.06);
+}
+
+.btn-secondary {
+  border-color: transparent;
+  background: var(--bg-subtle);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.btn-sm {
+  padding: 7px 14px;
+  font-size: 13px;
+}
+
+.btn-icon {
+  border-color: transparent;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-pill);
+  padding: 8px;
+  transition: background var(--transition-fast), transform var(--transition-fast);
+}
+
+.btn-icon:active {
+  transform: scale(0.94);
+}
+
+.tag {
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Campos preenchidos, estilo iOS */
+.input,
+.select,
+.textarea {
+  border: 1px solid transparent;
+  background: var(--bg-subtle);
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 15px;
+}
+
+.input:focus,
+.select:focus,
+.textarea:focus {
+  background: var(--bg-surface);
+  border-color: var(--brand);
+  box-shadow: 0 0 0 4px var(--brand-soft);
+}
+
+.field-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+/* Controle segmentado iOS */
+.segmented-tabs {
+  border-radius: var(--radius-pill);
+  padding: 4px;
+  gap: 2px;
+}
+
+.segmented-tab {
+  border-radius: var(--radius-pill);
+  padding: 7px 16px;
+  font-size: 13.5px;
+  transition: background var(--transition-fast), color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.segmented-tab.active {
+  box-shadow: var(--shadow-sm);
+  font-weight: 650;
+}
+
+/* Listas e tabelas mais arejadas */
+.row-item {
+  padding: 15px 6px;
+}
+
+.data-table {
+  font-size: 14px;
+}
+
+.data-table th {
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+
+.data-table td {
+  padding: 14px 12px;
+}
+
+.progress-track {
+  height: 7px;
+}
+
+.upload-zone {
+  border-radius: var(--radius-lg);
+  border-width: 1.5px;
+  padding: 34px 22px;
+}
+
+.reconcile-banner {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+/* Chat com bolhas arredondadas */
+.chat-bubble {
+  border-radius: 20px;
+  padding: 12px 16px;
+  font-size: 14.5px;
+}
+
+.chat-bubble.user {
+  background: var(--brand-gradient);
+  border-bottom-right-radius: 6px;
+}
+
+.chat-bubble.assistant {
+  border-bottom-left-radius: 6px;
+}
+
+/* Toast flutuante em vidro */
+.toast {
+  background: var(--bg-glass);
+  color: var(--ink-primary);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-pill);
+  padding: 13px 20px;
+  font-weight: 600;
+}
+
+/* Interruptor iOS */
+.toggle {
+  width: 51px;
+  height: 31px;
+  padding: 2px;
+}
+
+.toggle-knob {
+  width: 27px;
+  height: 27px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+
+.toggle.on .toggle-knob {
+  transform: translateX(20px);
+}
+
+/* Barra de rolagem discreta */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+  border: 3px solid var(--bg-canvas);
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (max-width: 860px) {
+  .mobile-topbar {
+    background: var(--bg-glass);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom-color: transparent;
+  }
+
+  .main-content {
+    padding: 20px 16px 118px;
+  }
+
+  .page-title {
+    font-size: 28px;
+  }
+
+  .surface {
+    padding: 20px;
+  }
+
+  .kpi-value {
+    font-size: 26px;
+  }
+
+  /* Navegação inferior flutuante em pílula de vidro */
+  .mobile-bottom-nav {
+    left: 12px;
+    right: 12px;
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    border: 1px solid var(--border-hairline);
+    border-radius: 28px;
+    background: var(--bg-glass);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    box-shadow: var(--shadow-md);
+    padding: 7px 6px;
+  }
+
+  .mobile-nav-btn {
+    border-radius: 20px;
+    padding: 7px 2px 6px;
+    font-size: 10.5px;
+    transition: background var(--transition-fast), color var(--transition-fast),
+      transform var(--transition-fast);
+  }
+
+  .mobile-nav-btn:active {
+    transform: scale(0.94);
+  }
+
+  .mobile-nav-btn.active {
+    color: var(--brand-ink);
+    background: var(--brand-soft);
+  }
+
+  .toast {
+    bottom: calc(92px + env(safe-area-inset-bottom));
+  }
+}
