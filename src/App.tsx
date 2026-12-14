@@ -67,10 +67,15 @@ export function App() {
         notify(`${count} nova(s) notificação(ões) bancária(s) capturada(s) automaticamente.`);
       });
 
-      cleanupShare = await listenForSharedGalleryImages((img) => {
-        setSharedImage(img);
+      cleanupShare = await listenForSharedGalleryImages((file) => {
+        setSharedImage(file);
         setActiveTab('receipts');
-        notify('Foto recebida da Galeria! Abrindo leitura da fatura...');
+        const isPdf = file.mimeType?.toLowerCase().includes('pdf');
+        notify(
+          isPdf
+            ? `PDF "${file.fileName || 'fatura.pdf'}" recebido! Abrindo leitura...`
+            : 'Foto recebida da Galeria! Abrindo leitura da fatura...',
+        );
       });
     })();
 

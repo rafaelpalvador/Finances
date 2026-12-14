@@ -277,13 +277,14 @@ export async function extractReceiptWithGemini(
 
   const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey.trim() });
 
-  const prompt = `Você é um especialista em OCR e auditoria de Faturas e Recibos Internacionais:
-- Portugal (Fatura Simplificada / NIF / EUR €)
-- Polônia (Paragon Fiskalny / NIP / PLN zł)
+  const isPdf = mimeType.toLowerCase().includes('pdf');
+  const prompt = `Você é um especialista em OCR e auditoria de Faturas, Recibos e Documentos PDF Internacionais:
+- Portugal (Fatura / Fatura Simplificada PDF ou foto / NIF / EUR €)
+- Polônia (Paragon Fiskalny / Faktura VAT PDF ou foto / NIP / PLN zł)
 - Outros países europeus (EUR, GBP, CHF, CZK, HUF, SEK, DKK, NOK)
-- Brasil (NFC-e / CF-e SAT / CNPJ / BRL R$) e EUA/Canadá.
+- Brasil (NFC-e / DANFE / NFS-e PDF ou foto / CNPJ / BRL R$) e EUA/Canadá.
 
-Leia a imagem da nota/fatura e extraia TODOS os produtos linha por linha com máxima precisão matemática.
+Leia ${isPdf ? 'todas as páginas deste documento PDF' : 'a imagem desta nota/fatura'} e extraia TODOS os produtos/serviços linha por linha com máxima precisão matemática.
 
 Retorne APENAS JSON válido no seguinte formato:
 {

@@ -3,12 +3,14 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 export interface SharedImagePayload {
   dataUrl: string;
   mimeType: string;
+  fileName?: string;
   cancelled?: boolean;
 }
 
 interface ShareIntentPluginInterface {
   getPendingSharedImages(): Promise<{ images: SharedImagePayload[] }>;
   pickFromGallery(): Promise<SharedImagePayload>;
+  pickPdfFile(): Promise<SharedImagePayload>;
   addListener(
     eventName: 'sharedImageReceived',
     listenerFunc: (payload: SharedImagePayload) => void,
@@ -40,23 +42,42 @@ export async function pickImageFromNativeGallery(): Promise<{
   }
 }
 
+export async function pickPdfFromNativeFiles(): Promise<{
+  file: SharedImagePayload | null;
+  cancelled?: boolean;
+  error?: string;
+}> {
+  if (!isAndroidApp()) return { file: null };
+  try {
+    const res = await ShareIntent.pickPdfFile();
+    if (res.cancelled) return { file: null, cancelled: true };
+    if (!res.dataUrl) return { file: null, error: 'Nenhum PDF recebido.' };
+    return { file: res };
+  } catch (err) {
+    return {
+      file: null,
+      error: err instanceof Error ? err.message : 'Erro ao abrir seletor de PDF.',
+    };
+  }
+}
+
 export async function listenForSharedGalleryImages(
-  onImage: (img: SharedImagePayload) => void,
+  onFile: (file: SharedImagePayload) => void,
 ): Promise<() => void> {
   if (!isAndroidApp()) return () => {};
 
   try {
     const pending = await ShareIntent.getPendingSharedImages();
-    for (const img of pending.images ?? []) {
-      if (img?.dataUrl) onImage(img);
+    for (const item of pending.images ?? []) {
+      if (item?.dataUrl) onFile(item);
     }
   } catch {
     // ignore if unavailable
   }
 
   try {
-    const handle = await ShareIntent.addListener('sharedImageReceived', (img) => {
-      if (img?.dataUrl) onImage(img);
+    const handle = await ShareIntent.addListener('sharedImageReceived', (item) => {
+      if (item?.dataUrl) onFile(item);
     });
     return () => {
       void handle.remove();

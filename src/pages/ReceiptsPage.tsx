@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  FileText,
   Image as ImageIcon,
   Link2,
   Plus,
@@ -34,6 +35,7 @@ import {
 import {
   isAndroidApp,
   pickImageFromNativeGallery,
+  pickPdfFromNativeFiles,
   type SharedImagePayload,
 } from '../services/shareBridge';
 import {
@@ -58,6 +60,7 @@ export function ReceiptsPage({
   onConsumeSharedImage,
 }: ReceiptsPageProps) {
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
@@ -71,7 +74,11 @@ export function ReceiptsPage({
 
   const [dragging, setDragging] = useState(false);
   const [extracting, setExtracting] = useState(false);
-  const [previewImage, setPreviewImage] = useState<string | undefined>();
+  const [previewFile, setPreviewFile] = useState<{
+    dataUrl: string;
+    mimeType: string;
+    fileName?: string;
+  } | null>(null);
   const [draft, setDraft] = useState<ParsedReceiptDraft | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState('acc_revolut_eur');
   const [matches, setMatches] = useState<ReconciliationCandidate[]>([]);
@@ -108,15 +115,20 @@ export function ReceiptsPage({
     });
   }, [draft?.storeName, draft?.total, draft?.purchaseDate, draft?.currency]);
 
-  async function processImageDataUrl(dataUrl: string, mimeType: string) {
-    setPreviewImage(dataUrl);
+  async function processDocumentDataUrl(dataUrl: string, mimeType: string, fileName?: string) {
+    const isPdf = mimeType.toLowerCase().includes('pdf');
+    setPreviewFile({ dataUrl, mimeType, fileName });
 
     if (!hasGeminiKey) {
       onNotify(
-        'Foto carregada da Galeria! Configure sua API Key do Google Gemini em "Google AI" para extração automática real, ou preencha os itens abaixo.',
+        isPdf
+          ? 'PDF carregado! Configure sua API Key do Google Gemini em "Google AI" para extração automática de PDFs, ou preencha os itens abaixo.'
+          : 'Foto carregada da Galeria! Configure sua API Key do Google Gemini em "Google AI" para extração automática, ou preencha os itens abaixo.',
       );
       setDraft({
-        storeName: 'Estabelecimento (preencher ou extrair com Gemini)',
+        storeName: fileName
+          ? fileName.replace(/\.(pdf|jpe?g|png|webp)$/i, '')
+          : 'Estabelecimento (preencher ou extrair com Gemini)',
         purchaseDate: todayISO(),
         currency: primaryCurrency,
         subtotal: 0,
@@ -144,31 +156,44 @@ export function ReceiptsPage({
       const extracted = await extractReceiptWithGemini(dataUrl, mimeType || 'image/jpeg');
       setDraft(extracted);
       onNotify(
-        `Google Gemini extraiu ${extracted.items.length} produto(s) de ${extracted.storeName} em ${extracted.currency}!`,
+        `Google Gemini extraiu ${extracted.items.length} item(ns) de ${extracted.storeName} (${extracted.currency})!`,
       );
     } catch (err) {
       onNotify(
-        `Falha ao ler fatura com Gemini: ${err instanceof Error ? err.message : 'erro desconhecido'}`,
+        `Falha ao ler ${isPdf ? 'PDF' : 'imagem'} com Gemini: ${
+          err instanceof Error ? err.message : 'erro desconhecido'
+        }`,
       );
     } finally {
       setExtracting(false);
     }
   }
 
-  // Handle photo shared directly from Android Gallery / Google Photos -> Nexo Finanças
+  // Handle photo or PDF shared directly from Android Gallery / Gmail / WhatsApp -> Nexo Finanças
   useEffect(() => {
     if (!incomingSharedImage?.dataUrl) return;
     const payload = incomingSharedImage;
     onConsumeSharedImage?.();
-    void processImageDataUrl(payload.dataUrl, payload.mimeType || 'image/jpeg');
+    void processDocumentDataUrl(
+      payload.dataUrl,
+      payload.mimeType || 'image/jpeg',
+      payload.fileName,
+    );
   }, [incomingSharedImage]);
 
-  async function processImageFile(file: File) {
+  async function processUploadedFile(file: File) {
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (isPdf && file.size > 15 * 1024 * 1024) {
+      onNotify('O arquivo PDF excede o limite de 15 MB.');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
       if (dataUrl) {
-        void processImageDataUrl(dataUrl, file.type || 'image/jpeg');
+        const resolvedMime = isPdf ? 'application/pdf' : file.type || 'image/jpeg';
+        void processDocumentDataUrl(dataUrl, resolvedMime, file.name);
       }
     };
     reader.readAsDataURL(file);
@@ -179,7 +204,11 @@ export function ReceiptsPage({
       const result = await pickImageFromNativeGallery();
       if (result.cancelled) return;
       if (result.image?.dataUrl) {
-        await processImageDataUrl(result.image.dataUrl, result.image.mimeType || 'image/jpeg');
+        await processDocumentDataUrl(
+          result.image.dataUrl,
+          result.image.mimeType || 'image/jpeg',
+          result.image.fileName,
+        );
         return;
       }
       if (result.error) {
@@ -189,9 +218,28 @@ export function ReceiptsPage({
     galleryInputRef.current?.click();
   }
 
+  async function handlePickPdfFile() {
+    if (isAndroidApp()) {
+      const result = await pickPdfFromNativeFiles();
+      if (result.cancelled) return;
+      if (result.file?.dataUrl) {
+        await processDocumentDataUrl(
+          result.file.dataUrl,
+          'application/pdf',
+          result.file.fileName || 'fatura.pdf',
+        );
+        return;
+      }
+      if (result.error) {
+        onNotify(`Usando seletor padrão (${result.error})`);
+      }
+    }
+    pdfInputRef.current?.click();
+  }
+
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (file) void processImageFile(file);
+    if (file) void processUploadedFile(file);
     e.target.value = '';
   }
 
@@ -199,13 +247,18 @@ export function ReceiptsPage({
     e.preventDefault();
     setDragging(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
-      void processImageFile(file);
+    if (
+      file &&
+      (file.type.startsWith('image/') ||
+        file.type === 'application/pdf' ||
+        file.name.toLowerCase().endsWith('.pdf'))
+    ) {
+      void processUploadedFile(file);
     }
   }
 
   function handleLoadPreset(presetDraft: ParsedReceiptDraft) {
-    setPreviewImage(undefined);
+    setPreviewFile(null);
     setDraft(structuredClone(presetDraft));
     onNotify(`Fatura de teste "${presetDraft.storeName}" (${presetDraft.currency}) carregada.`);
   }
@@ -309,13 +362,13 @@ export function ReceiptsPage({
 
     const result = await saveReceiptWithItems({
       draft,
-      imageDataUrl: previewImage,
+      imageDataUrl: previewFile?.dataUrl,
       accountId: selectedAccountId,
       reconcileWithTransactionId: reconcileTxId,
     });
 
     setDraft(null);
-    setPreviewImage(undefined);
+    setPreviewFile(null);
     setMatches([]);
     setReconcileTxId(undefined);
 
@@ -335,10 +388,10 @@ export function ReceiptsPage({
     <div className="stack-md">
       <header className="page-header">
         <div>
-          <h1 className="page-title">Scanner de Faturas & Recibos (Multi-Moeda)</h1>
+          <h1 className="page-title">Scanner de Faturas, Fotos & PDFs</h1>
           <p className="page-subtitle">
-            Escolha da Galeria, tire foto na hora ou compartilhe direto da Galeria do celular para o
-            Nexo Finanças.
+            Envie foto da Galeria, arquivo PDF (fatura/Faktura VAT/DANFE), tire foto na hora ou
+            compartilhe direto para o Nexo Finanças.
           </p>
         </div>
         <div className="header-actions">
@@ -358,9 +411,18 @@ export function ReceiptsPage({
             Escolher da Galeria
           </button>
           <button
-            id="btn-upload-nf-photo"
+            id="btn-pick-pdf-file"
             type="button"
             className="btn btn-secondary"
+            onClick={() => void handlePickPdfFile()}
+          >
+            <FileText size={16} />
+            Enviar PDF
+          </button>
+          <button
+            id="btn-upload-nf-photo"
+            type="button"
+            className="btn btn-subtle"
             onClick={() => cameraInputRef.current?.click()}
           >
             <Camera size={16} />
@@ -374,6 +436,14 @@ export function ReceiptsPage({
         ref={galleryInputRef}
         type="file"
         accept="image/*"
+        style={{ display: 'none' }}
+        onChange={handleFileChange}
+      />
+      {/* PDF Picker Input */}
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
         style={{ display: 'none' }}
         onChange={handleFileChange}
       />
@@ -408,14 +478,38 @@ export function ReceiptsPage({
               <Upload size={28} color="var(--brand)" />
               <div style={{ fontWeight: 700, fontSize: 15 }}>
                 {extracting
-                  ? 'Google Gemini analisando produtos e moeda do recibo...'
-                  : 'Toque para escolher uma foto da Galeria (ou arraste aqui)'}
+                  ? 'Google Gemini lendo documento e extraindo itens...'
+                  : 'Toque para escolher foto da Galeria ou arraste Foto / PDF aqui'}
               </div>
-              <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 440 }}>
+              <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 460 }}>
                 {hasGeminiKey
-                  ? 'Também funciona direto pela Galeria/Google Fotos do Android: toque em Compartilhar → Nexo Finanças!'
-                  : 'Suporta faturas de Portugal (€), Polônia (zł), Europa e Brasil (R$). Você também pode compartilhar uma foto direto da Galeria para o Nexo Finanças!'}
+                  ? 'Suporta fotos (JPG/PNG) e faturas em PDF (multipágina)! Também aceita Compartilhar → Nexo Finanças direto da Galeria, Gmail ou WhatsApp.'
+                  : 'Aceita fotos da Galeria e faturas PDF (Portugal €, Polônia zł, Brasil R$). Configure sua chave Google Gemini para leitura automática.'}
               </p>
+              <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handlePickFromGallery();
+                  }}
+                >
+                  <ImageIcon size={14} />
+                  Galeria
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handlePickPdfFile();
+                  }}
+                >
+                  <FileText size={14} />
+                  Selecionar PDF
+                </button>
+              </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
@@ -489,7 +583,7 @@ export function ReceiptsPage({
                 className="btn btn-secondary"
                 onClick={() => {
                   setDraft(null);
-                  setPreviewImage(undefined);
+                  setPreviewFile(null);
                 }}
               >
                 Cancelar
@@ -642,6 +736,62 @@ export function ReceiptsPage({
               </div>
             )}
           </div>
+
+          {previewFile && (
+            <div
+              className="surface-tight"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                background: 'var(--bg-subtle)',
+              }}
+            >
+              {previewFile.mimeType.toLowerCase().includes('pdf') ? (
+                <div
+                  style={{
+                    width: 46,
+                    height: 46,
+                    borderRadius: 10,
+                    background: 'var(--expense-soft)',
+                    color: 'var(--expense)',
+                    display: 'grid',
+                    placeItems: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <FileText size={22} />
+                </div>
+              ) : (
+                <img
+                  src={previewFile.dataUrl}
+                  alt="Prévia da fatura anexada"
+                  style={{
+                    width: 56,
+                    height: 56,
+                    objectFit: 'cover',
+                    borderRadius: 8,
+                    border: '1px solid var(--border-hairline)',
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>
+                    {previewFile.fileName ||
+                      (previewFile.mimeType.includes('pdf') ? 'fatura.pdf' : 'foto-fatura.jpg')}
+                  </span>
+                  <span className="tag tag-brand">
+                    {previewFile.mimeType.includes('pdf') ? 'PDF' : 'Imagem'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                  Anexado localmente no dispositivo para comprovante ou garantia.
+                </div>
+              </div>
+            </div>
+          )}
 
           {draftSplits.length > 0 && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
