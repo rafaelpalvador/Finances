@@ -1,7 +1,7 @@
 {
   "name": "nexo-financas",
   "private": true,
-  "version": "1.4.1",
+  "version": "1.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,6 +16,7 @@
     "@google/genai": "^3.9.0",
     "dexie": "^4.4.7",
     "dexie-react-hooks": "^4.4.0",
+    "jsqr": "^1.4.0",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

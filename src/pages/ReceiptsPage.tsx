@@ -28,10 +28,15 @@ import {
   computeSplitsFromItems,
   DEMO_RECEIPT_PRESETS,
   findReconciliationMatches,
-  parseNfceQrCodeString,
   saveReceiptWithItems,
   type ReconciliationCandidate,
 } from '../services/receiptService';
+import {
+  buildDraftFromQrResult,
+  decodeQrFromImageDataUrl,
+  parseFiscalQrCode,
+} from '../services/qrFiscalParser';
+import { QrScannerModal } from '../components/QrScannerModal';
 import {
   isAndroidApp,
   pickImageFromNativeGallery,
@@ -84,6 +89,8 @@ export function ReceiptsPage({
   const [matches, setMatches] = useState<ReconciliationCandidate[]>([]);
   const [reconcileTxId, setReconcileTxId] = useState<string | undefined>();
   const [qrInput, setQrInput] = useState('');
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const [qrNote, setQrNote] = useState<string | null>(null);
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
 
   const hasGeminiKey = Boolean(settings?.geminiApiKey?.trim());
@@ -115,15 +122,45 @@ export function ReceiptsPage({
     });
   }, [draft?.storeName, draft?.total, draft?.purchaseDate, draft?.currency]);
 
+  function applyQrString(rawText: string, sourceLabel?: string) {
+    const parsed = parseFiscalQrCode(rawText, primaryCurrency);
+    if (!parsed) {
+      onNotify('QR Code vazio ou inválido. Tente novamente.');
+      return;
+    }
+    const nextDraft = buildDraftFromQrResult(parsed, primaryCurrency);
+    setDraft(nextDraft);
+    setQrNote(parsed.note ?? null);
+    setQrInput('');
+    setQrScannerOpen(false);
+    const totalText =
+      parsed.total > 0 ? ` — ${formatMoney(parsed.total, nextDraft.currency)}` : '';
+    onNotify(`${sourceLabel ? `${sourceLabel}: ` : ''}${parsed.label}${totalText}!`);
+  }
+
   async function processDocumentDataUrl(dataUrl: string, mimeType: string, fileName?: string) {
     const isPdf = mimeType.toLowerCase().includes('pdf');
     setPreviewFile({ dataUrl, mimeType, fileName });
+    setQrNote(null);
 
     if (!hasGeminiKey) {
+      // Offline bonus: if the uploaded photo contains a readable fiscal QR code (e.g. Portugal AT / SAT / PIX), decode it automatically!
+      if (!isPdf) {
+        try {
+          const qrInPhoto = await decodeQrFromImageDataUrl(dataUrl);
+          if (qrInPhoto) {
+            applyQrString(qrInPhoto, 'QR Code detectado na foto');
+            return;
+          }
+        } catch {
+          // Ignore QR scan failure and fall back to manual draft
+        }
+      }
+
       onNotify(
         isPdf
           ? 'PDF carregado! Configure sua API Key do Google Gemini em "Google AI" para extração automática de PDFs, ou preencha os itens abaixo.'
-          : 'Foto carregada da Galeria! Configure sua API Key do Google Gemini em "Google AI" para extração automática, ou preencha os itens abaixo.',
+          : 'Foto carregada! Configure sua API Key do Google Gemini em "Google AI" para extração item a item, ou preencha os dados abaixo.',
       );
       setDraft({
         storeName: fileName
@@ -264,38 +301,11 @@ export function ReceiptsPage({
   }
 
   function handleQrParse() {
-    if (!qrInput.trim()) return;
-    const parsed = parseNfceQrCodeString(qrInput);
-    if (!parsed.accessKey) {
-      onNotify('Não reconhecemos QR Code AT (Portugal) ou chave NFC-e (Brasil) neste texto.');
+    if (!qrInput.trim()) {
+      setQrScannerOpen(true);
       return;
     }
-    setDraft({
-      storeName: parsed.currency === 'EUR' ? 'Fatura AT (Portugal)' : 'Cupom NFC-e (Brasil)',
-      cnpj: parsed.cnpj,
-      purchaseDate: todayISO(),
-      currency: parsed.currency ?? primaryCurrency,
-      subtotal: 0,
-      discount: 0,
-      total: 0,
-      accessKey: parsed.accessKey,
-      qrCodeUrl: parsed.url,
-      extractionEngine: 'qr_nfce',
-      items: [
-        {
-          rawName: 'Item 1',
-          normalizedName: 'Item 1',
-          quantity: 1,
-          unit: 'UN',
-          unitPrice: 0,
-          discount: 0,
-          totalPrice: 0,
-          category: 'Alimentação & Mercado',
-        },
-      ],
-    });
-    setQrInput('');
-    onNotify(`QR Code fiscal identificado (${parsed.currency ?? primaryCurrency})!`);
+    applyQrString(qrInput);
   }
 
   function updateDraftItem(
@@ -402,9 +412,18 @@ export function ReceiptsPage({
             </button>
           )}
           <button
-            id="btn-pick-gallery-photo"
+            id="btn-scan-qr-live"
             type="button"
             className="btn btn-primary"
+            onClick={() => setQrScannerOpen(true)}
+          >
+            <QrCode size={16} />
+            Escanear QR Code
+          </button>
+          <button
+            id="btn-pick-gallery-photo"
+            type="button"
+            className="btn btn-secondary"
             onClick={() => void handlePickFromGallery()}
           >
             <ImageIcon size={16} />
@@ -483,13 +502,24 @@ export function ReceiptsPage({
               </div>
               <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', maxWidth: 460 }}>
                 {hasGeminiKey
-                  ? 'Suporta fotos (JPG/PNG) e faturas em PDF (multipágina)! Também aceita Compartilhar → Nexo Finanças direto da Galeria, Gmail ou WhatsApp.'
-                  : 'Aceita fotos da Galeria e faturas PDF (Portugal €, Polônia zł, Brasil R$). Configure sua chave Google Gemini para leitura automática.'}
+                  ? 'Suporta fotos (JPG/PNG), faturas em PDF (multipágina) e leitura de QR Code (Portugal AT, Brasil NFC-e/SAT/PIX e SEPA).'
+                  : 'Aceita QR Code ao vivo (funciona 100% offline!), fotos da Galeria e faturas PDF. Configure o Google Gemini para extração item a item.'}
               </p>
               <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setQrScannerOpen(true);
+                  }}
+                >
+                  <QrCode size={14} />
+                  Câmera QR
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
                   onClick={(e) => {
                     e.stopPropagation();
                     void handlePickFromGallery();
@@ -513,18 +543,32 @@ export function ReceiptsPage({
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-              <label className="field" style={{ flex: 1, minWidth: 220 }}>
-                <span className="field-label">Ou cole o QR Code AT (Portugal) / chave NFC-e (Brasil)</span>
+              <label className="field" style={{ flex: '1 1 220px' }}>
+                <span className="field-label">
+                  QR Code AT (Portugal), NFC-e/SAT/PIX (Brasil) ou SEPA (Europa)
+                </span>
                 <input
+                  id="input-qr-manual"
                   className="input mono"
-                  placeholder="A:500829993*... ou chave 44 dígitos"
+                  placeholder="Cole o texto/link do QR ou toque em Escanear QR"
                   value={qrInput}
                   onChange={(e) => setQrInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleQrParse();
+                    }
+                  }}
                 />
               </label>
-              <button type="button" className="btn btn-secondary" onClick={handleQrParse}>
+              <button
+                id="btn-parse-qr-fiscal"
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleQrParse}
+              >
                 <QrCode size={15} />
-                Ler QR Fiscal
+                {qrInput.trim() ? 'Ler QR Colado' : 'Abrir Câmera QR'}
               </button>
             </div>
           </div>
@@ -574,7 +618,8 @@ export function ReceiptsPage({
             <div>
               <h2 className="surface-title">Revisão & Edição da Fatura / Recibo</h2>
               <p className="surface-caption">
-                Ajuste moeda, estabelecimento, data real ou qualquer item antes de salvar.
+                Esta fatura entra como <strong>despesa</strong> (desconta da conta selecionada ou
+                soma na fatura do cartão). Ajuste moeda, loja ou itens antes de salvar.
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -584,6 +629,7 @@ export function ReceiptsPage({
                 onClick={() => {
                   setDraft(null);
                   setPreviewFile(null);
+                  setQrNote(null);
                 }}
               >
                 Cancelar
@@ -599,6 +645,23 @@ export function ReceiptsPage({
               </button>
             </div>
           </div>
+
+          {qrNote && (
+            <div
+              className="surface-tight"
+              style={{
+                background: 'var(--info-soft)',
+                color: 'var(--info)',
+                fontSize: 12.5,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <QrCode size={16} style={{ flexShrink: 0 }} />
+              <span>{qrNote}</span>
+            </div>
+          )}
 
           {matches.length > 0 && (
             <div className="reconcile-banner">
@@ -1090,6 +1153,12 @@ export function ReceiptsPage({
           </div>
         )}
       </section>
+
+      <QrScannerModal
+        open={qrScannerOpen}
+        onClose={() => setQrScannerOpen(false)}
+        onDetected={(raw) => applyQrString(raw, 'QR Code escaneado')}
+      />
     </div>
   );
 }

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowRight,
   BellRing,
   Check,
+  PlusCircle,
   ReceiptText,
   RotateCcw,
   Sparkles,
@@ -30,9 +31,18 @@ import {
   type ExpenseCategory,
   type Transaction,
 } from '../types/finance';
-import { formatShortDateBR, normalizeText, todayISO } from '../utils/format';
+import { formatShortDateBR, normalizeText, todayISO, uid } from '../utils/format';
 import { SankeyChart } from '../components/SankeyChart';
 import type { NavTab } from '../components/Layout';
+
+const INCOME_PRESETS = [
+  'Salário',
+  'Transferência / PIX',
+  'Depósito',
+  'Freelance',
+  'Reembolso',
+  'Saldo Inicial',
+];
 
 interface DashboardPageProps {
   onNavigate: (tab: NavTab) => void;
@@ -46,6 +56,12 @@ export function DashboardPage({
   onChangeCurrency,
 }: DashboardPageProps) {
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showAddMoney, setShowAddMoney] = useState(false);
+  const [incomeSource, setIncomeSource] = useState('Salário');
+  const [incomeAmount, setIncomeAmount] = useState('');
+  const [incomeCurrency, setIncomeCurrency] = useState<CurrencyCode>('EUR');
+  const [incomeAccountId, setIncomeAccountId] = useState('');
+  const [incomeDate, setIncomeDate] = useState(todayISO());
 
   const accounts = useLiveQuery(() => db.accounts.toArray(), []) ?? [];
   const transactions = useLiveQuery(() => db.transactions.toArray(), []) ?? [];
@@ -56,6 +72,21 @@ export function DashboardPage({
 
   const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
   const eurRates = settings?.exchangeRatesToEur ?? DEFAULT_EUR_RATES;
+
+  // Prefer checking/cash account matching primaryCurrency when opening "+ Adicionar Dinheiro"
+  useEffect(() => {
+    if (accounts.length === 0) return;
+    if (!accounts.some((a) => a.id === incomeAccountId)) {
+      const preferred =
+        accounts.find((a) => a.type !== 'credit_card' && a.currency === primaryCurrency) ??
+        accounts.find((a) => a.type !== 'credit_card') ??
+        accounts[0];
+      if (preferred) {
+        setIncomeAccountId(preferred.id);
+        setIncomeCurrency(preferred.currency ?? primaryCurrency);
+      }
+    }
+  }, [accounts, incomeAccountId, primaryCurrency]);
 
   const safe = computeSafeToSpend({
     transactions,
@@ -144,6 +175,54 @@ export function DashboardPage({
     onNotify('Todos os números, faturas, gastos e notas foram zerados! Pronto para uso real.');
   }
 
+  async function handleAddMoneySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const numeric = Number(incomeAmount.replace(/\s+/g, '').replace(',', '.'));
+    if (!incomeSource.trim() || !Number.isFinite(numeric) || numeric <= 0) {
+      onNotify('Informe a origem e um valor maior que zero.');
+      return;
+    }
+
+    const targetAcc =
+      accounts.find((a) => a.id === incomeAccountId) ??
+      accounts.find((a) => a.type !== 'credit_card') ??
+      accounts[0];
+
+    const targetAccountId = targetAcc?.id ?? 'acc_revolut_eur';
+    const tx: Transaction = {
+      id: uid('tx'),
+      type: 'income',
+      amount: Number(numeric.toFixed(2)),
+      currency: incomeCurrency,
+      merchant: incomeSource.trim(),
+      description: 'Entrada de dinheiro / receita',
+      date: incomeDate || todayISO(),
+      category: 'Salário & Receitas',
+      accountId: targetAccountId,
+      status: 'confirmed',
+      origin: 'manual',
+      createdAt: new Date().toISOString(),
+    };
+
+    let updatedBalanceText = '';
+    await db.transaction('rw', [db.transactions, db.accounts], async () => {
+      await db.transactions.put(tx);
+      const acc = await db.accounts.get(targetAccountId);
+      if (acc) {
+        const accCur = acc.currency ?? primaryCurrency;
+        const converted = convertCurrency(numeric, incomeCurrency, accCur, eurRates);
+        const delta = acc.type === 'credit_card' ? -converted : converted;
+        const newBal = Number((acc.balance + delta).toFixed(2));
+        await db.accounts.update(acc.id, { balance: newBal });
+        updatedBalanceText = ` em ${acc.name} (novo saldo: ${formatMoney(newBal, accCur)})`;
+      }
+    });
+
+    setIncomeAmount('');
+    setShowAddMoney(false);
+    onNotify(`+ ${formatMoney(numeric, incomeCurrency)} adicionados${updatedBalanceText}.`);
+  }
+
   return (
     <div className="stack-md">
       <header className="page-header">
@@ -158,18 +237,30 @@ export function DashboardPage({
         </div>
         <div className="header-actions">
           <button
-            id="dash-btn-scan-nf"
+            id="dash-btn-add-money"
             type="button"
             className="btn btn-primary"
+            onClick={() => {
+              setShowAddMoney((v) => !v);
+              setConfirmReset(false);
+            }}
+          >
+            <PlusCircle size={16} />
+            Adicionar Dinheiro
+          </button>
+          <button
+            id="dash-btn-scan-nf"
+            type="button"
+            className="btn btn-secondary"
             onClick={() => onNavigate('receipts')}
           >
             <ReceiptText size={16} />
-            Enviar Foto de Fatura
+            Enviar Fatura / QR
           </button>
           <button
             id="dash-btn-simulate-notif"
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-subtle"
             onClick={() => onNavigate('notifications')}
           >
             <BellRing size={16} />
@@ -188,13 +279,151 @@ export function DashboardPage({
             id="dash-btn-reset-numbers"
             type="button"
             className="btn btn-danger"
-            onClick={() => setConfirmReset((v) => !v)}
+            onClick={() => {
+              setConfirmReset((v) => !v);
+              setShowAddMoney(false);
+            }}
           >
             <RotateCcw size={15} />
             Zerar números
           </button>
         </div>
       </header>
+
+      {showAddMoney && (
+        <form
+          onSubmit={handleAddMoneySubmit}
+          className="surface stack-sm"
+          style={{ borderColor: 'var(--brand)' }}
+        >
+          <div className="surface-header" style={{ marginBottom: 4 }}>
+            <div>
+              <h2 className="surface-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <PlusCircle size={18} color="var(--brand)" />
+                Adicionar Dinheiro (Receita / Depósito)
+              </h2>
+              <p className="surface-caption">
+                Entradas <strong>somam</strong> no saldo da conta escolhida e aumentam seu{' '}
+                <em>Livre para Gastar</em>. Já faturas/notas fiscais sempre entram como despesa e
+                descontam do saldo.
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {INCOME_PRESETS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={`btn btn-sm ${incomeSource === preset ? 'btn-primary' : 'btn-subtle'}`}
+                onClick={() => setIncomeSource(preset)}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid-3">
+            <label className="field">
+              <span className="field-label">Origem / Descrição</span>
+              <input
+                id="input-income-source"
+                className="input"
+                placeholder="Ex.: Salário, PIX recebido, Depósito"
+                value={incomeSource}
+                onChange={(e) => setIncomeSource(e.target.value)}
+                required
+              />
+            </label>
+            <div className="grid-2" style={{ gap: 8 }}>
+              <label className="field">
+                <span className="field-label">Valor</span>
+                <input
+                  id="input-income-amount"
+                  className="input mono"
+                  inputMode="decimal"
+                  placeholder="0,00"
+                  value={incomeAmount}
+                  onChange={(e) => setIncomeAmount(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Moeda</span>
+                <select
+                  id="select-income-currency"
+                  className="select"
+                  value={incomeCurrency}
+                  onChange={(e) => setIncomeCurrency(e.target.value as CurrencyCode)}
+                >
+                  {SUPPORTED_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.flag} {c.code}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              <span className="field-label">Conta de destino</span>
+              <select
+                id="select-income-account"
+                className="select"
+                value={incomeAccountId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setIncomeAccountId(id);
+                  const acc = accounts.find((a) => a.id === id);
+                  if (acc?.currency) setIncomeCurrency(acc.currency);
+                }}
+              >
+                {accounts
+                  .slice()
+                  .sort((a, b) => (a.type === 'credit_card' ? 1 : 0) - (b.type === 'credit_card' ? 1 : 0))
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({formatMoney(a.balance, a.currency ?? primaryCurrency)})
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              marginTop: 4,
+            }}
+          >
+            <label className="field" style={{ minWidth: 160 }}>
+              <span className="field-label">Data da entrada</span>
+              <input
+                type="date"
+                className="input"
+                value={incomeDate}
+                onChange={(e) => setIncomeDate(e.target.value)}
+              />
+            </label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowAddMoney(false)}
+              >
+                Cancelar
+              </button>
+              <button id="btn-confirm-add-money" type="submit" className="btn btn-primary">
+                <Check size={16} />
+                Confirmar Entrada
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
       {/* Multi-Currency Switcher & Native Balances Strip */}
       <section className="surface-tight stack-sm" aria-label="Carteira Multi-Moeda">

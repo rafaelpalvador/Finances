@@ -155,8 +155,47 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
   }
 
   async function deleteTransaction(tx: Transaction) {
-    await db.transactions.delete(tx.id);
-    onNotify(`Transação "${tx.merchant}" removida.`);
+    await db.transaction('rw', [db.transactions, db.accounts], async () => {
+      await db.transactions.delete(tx.id);
+      const acc = await db.accounts.get(tx.accountId);
+      if (acc) {
+        const convertedForAcc = convertCurrency(
+          tx.amount,
+          tx.currency ?? primaryCurrency,
+          acc.currency ?? primaryCurrency,
+          eurRates,
+        );
+        const reverseDelta =
+          acc.type === 'credit_card'
+            ? tx.type === 'expense'
+              ? -convertedForAcc
+              : convertedForAcc
+            : tx.type === 'expense'
+              ? convertedForAcc
+              : -convertedForAcc;
+        await db.accounts.update(acc.id, {
+          balance: Number((acc.balance + reverseDelta).toFixed(2)),
+        });
+      }
+    });
+    onNotify(`Transação "${tx.merchant}" removida e saldo atualizado.`);
+  }
+
+  function openNewTxForm(nextType: 'income' | 'expense') {
+    setType(nextType);
+    if (nextType === 'income') {
+      const checking =
+        accounts.find((a) => a.type !== 'credit_card' && a.currency === primaryCurrency) ??
+        accounts.find((a) => a.type !== 'credit_card');
+      if (checking) {
+        setAccountId(checking.id);
+        setTxCurrency(checking.currency ?? primaryCurrency);
+      }
+      setCategory('Salário & Receitas');
+    } else {
+      setCategory('Alimentação & Mercado');
+    }
+    setShowNewTx(true);
   }
 
   async function toggleSubscription(sub: SubscriptionItem) {
@@ -199,12 +238,22 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
             </button>
           </div>
           <button
+            id="btn-add-income-cards"
             type="button"
             className="btn btn-primary"
-            onClick={() => setShowNewTx((v) => !v)}
+            onClick={() => openNewTxForm('income')}
           >
             <Plus size={16} />
-            Novo Lançamento
+            Adicionar Dinheiro
+          </button>
+          <button
+            id="btn-add-expense-cards"
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => openNewTxForm('expense')}
+          >
+            <Plus size={16} />
+            Novo Gasto
           </button>
         </div>
       </header>

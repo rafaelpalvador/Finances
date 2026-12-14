@@ -269,14 +269,15 @@ export function parseNfceQrCodeString(rawQr: string): {
   // Portugal AT QR Code (ex: A:500829993*...*O:38.60*...)
   if (clean.includes('A:') && clean.includes('*')) {
     const nifMatch = clean.match(/A:(\d{9})/);
+    const atcudMatch = clean.match(/\*H:([^*]+)/);
     return {
       cnpj: nifMatch ? `PT${nifMatch[1]}` : undefined,
-      accessKey: clean.slice(0, 44),
+      accessKey: atcudMatch?.[1] ?? clean.slice(0, 44),
       currency: 'EUR',
     };
   }
-  // Brazil NFC-e 44-digit access key
-  const keyMatch = clean.match(/(\d{44})/);
+  // Brazil NFC-e / SAT 44-digit access key
+  const keyMatch = clean.replace(/[\s.-]/g, '').match(/(\d{44})/);
   const accessKey = keyMatch?.[1];
   let cnpj: string | undefined;
   if (accessKey) {
