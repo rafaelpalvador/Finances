@@ -15,20 +15,87 @@ import {
 import { todayISO } from '../utils/format';
 import { computePersonalInflation } from './analyticsService';
 
+export const DEFAULT_EXTRACTION_MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_ANALYSIS_MODEL = 'gemini-4-neon';
+
 export const GEMINI_MODELS = [
   {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (Rápido e econômico — ideal p/ OCR e notificações)',
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite (Mais rápido e econômico — ideal p/ OCR e notificações)',
   },
   {
-    id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro (Análises financeiras profundas e relatórios)',
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Multimodal rápido de alta precisão)',
   },
   {
-    id: 'gemini-2.0-flash',
-    label: 'Gemini 2.0 Flash (Compatibilidade / baixa latência)',
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen (Gemini 4 ágil e equilibrado)',
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon (Inteligência frontier + resposta rápida)',
+  },
+  {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon (Raciocínio máximo — análises financeiras profundas)',
+  },
+  {
+    id: 'gemini-3.6-flash',
+    label: 'Gemini 3.6 Flash (Estável)',
   },
 ];
+
+export function migrateLegacyModelId(model: string | undefined, role: 'extraction' | 'analysis'): string {
+  const m = (model || '').trim();
+  if (!m || m.startsWith('gemini-2.0') || m.startsWith('gemini-2.5') || m === 'gemini-4-argon') {
+    if (m === 'gemini-4-argon') return 'gemini-4-carbon';
+    return role === 'extraction' ? DEFAULT_EXTRACTION_MODEL : DEFAULT_ANALYSIS_MODEL;
+  }
+  return m;
+}
+
+export async function fetchAvailableGeminiModels(
+  apiKey: string,
+): Promise<{ id: string; label: string }[]> {
+  if (!apiKey.trim()) {
+    throw new Error('Informe sua API Key primeiro.');
+  }
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey.trim())}`,
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Erro HTTP ${res.status}: ${errText.slice(0, 160)}`);
+  }
+  const data = (await res.json()) as {
+    models?: {
+      name?: string;
+      displayName?: string;
+      supportedGenerationMethods?: string[];
+    }[];
+  };
+  const list = (data.models ?? [])
+    .filter(
+      (m) =>
+        m.name &&
+        m.name.includes('gemini') &&
+        !m.name.includes('embedding') &&
+        !m.name.includes('tts') &&
+        !m.name.includes('image') &&
+        (m.supportedGenerationMethods ?? []).includes('generateContent'),
+    )
+    .map((m) => {
+      const id = (m.name ?? '').replace(/^models\//, '');
+      return {
+        id,
+        label: m.displayName ? `${m.displayName} (${id})` : id,
+      };
+    });
+
+  // Sort newest Gemini 4 -> Gemini 3 -> others
+  list.sort((a, b) => b.id.localeCompare(a.id));
+  return list;
+}
 
 const CURRENCY_CODES_LIST = SUPPORTED_CURRENCIES.map((c) => c.code).join('" | "');
 
@@ -163,7 +230,7 @@ Título: ${input.title}
 Texto: ${input.text}`;
 
   const response = await ai.models.generateContent({
-    model: settings.extractionModel || 'gemini-2.5-flash',
+    model: migrateLegacyModelId(settings.extractionModel, 'extraction'),
     contents: prompt,
     config: {
       responseMimeType: 'application/json',
@@ -255,7 +322,7 @@ Regras obrigatórias:
   const cleanBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
 
   const response = await ai.models.generateContent({
-    model: settings.extractionModel || 'gemini-2.5-flash',
+    model: migrateLegacyModelId(settings.extractionModel, 'extraction'),
     contents: [
       {
         role: 'user',
@@ -454,7 +521,7 @@ export async function askGeminiCopilot(userQuestion: string): Promise<{
   }
 
   const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey.trim() });
-  const model = settings.analysisModel || 'gemini-2.5-flash';
+  const model = migrateLegacyModelId(settings.analysisModel, 'analysis');
 
   const systemPrompt = `Você é o Copiloto Financeiro Multi-Moeda do Nexo Finanças (especializado em quem vive na Europa / viaja entre países como Portugal, Polônia e Brasil).
 Responda em português usando os dados reais abaixo. Sempre deixe clara a moeda principal (${settings.primaryCurrency}) e destaque diferenças de preço/custo de vida entre países quando relevante.

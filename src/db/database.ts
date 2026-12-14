@@ -108,8 +108,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   exchangeRatesToEur: { ...DEFAULT_EUR_RATES },
   ratesUpdatedAt: undefined,
   geminiApiKey: '',
-  extractionModel: 'gemini-2.5-flash',
-  analysisModel: 'gemini-2.5-flash',
+  extractionModel: 'gemini-3.5-flash-lite',
+  analysisModel: 'gemini-4-neon',
   anonymizePrompts: false,
   monthlyExpectedIncome: 3400,
   savingsGoalMonthly: 600,
@@ -123,18 +123,36 @@ export const DEFAULT_SETTINGS: AppSettings = {
   seededDemo: false,
 };
 
+function upgradeDeprecatedModel(model: string | undefined, fallback: string): string {
+  const m = (model || '').trim();
+  if (!m || m.startsWith('gemini-2.0') || m.startsWith('gemini-2.5')) return fallback;
+  if (m === 'gemini-4-argon') return 'gemini-4-carbon';
+  return m;
+}
+
 export async function getSettings(): Promise<AppSettings> {
   const existing = await db.settings.get('default');
   if (existing) {
-    return {
+    const fixedExtraction = upgradeDeprecatedModel(existing.extractionModel, 'gemini-3.5-flash-lite');
+    const fixedAnalysis = upgradeDeprecatedModel(existing.analysisModel, 'gemini-4-neon');
+    const normalized: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...existing,
+      extractionModel: fixedExtraction,
+      analysisModel: fixedAnalysis,
       primaryCurrency: existing.primaryCurrency ?? 'EUR',
       exchangeRatesToEur: {
         ...DEFAULT_EUR_RATES,
         ...(existing.exchangeRatesToEur ?? {}),
       },
     };
+    if (
+      fixedExtraction !== existing.extractionModel ||
+      fixedAnalysis !== existing.analysisModel
+    ) {
+      await db.settings.put(normalized);
+    }
+    return normalized;
   }
   await db.settings.put(DEFAULT_SETTINGS);
   return DEFAULT_SETTINGS;

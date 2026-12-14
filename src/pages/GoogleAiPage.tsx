@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertCircle,
   CheckCircle2,
   ExternalLink,
   KeyRound,
+  RefreshCw,
   Send,
   Shield,
   Sparkles,
@@ -12,7 +14,11 @@ import {
 import { db, updateSettings } from '../db/database';
 import {
   askGeminiCopilot,
+  DEFAULT_ANALYSIS_MODEL,
+  DEFAULT_EXTRACTION_MODEL,
+  fetchAvailableGeminiModels,
   GEMINI_MODELS,
+  migrateLegacyModelId,
   testGeminiConnection,
 } from '../services/geminiService';
 import { uid } from '../utils/format';
@@ -22,8 +28,8 @@ interface GoogleAiPageProps {
 }
 
 const QUICK_PROMPTS = [
-  'Faça um diagnóstico financeiro do meu mês e diga onde posso economizar R$ 500.',
-  'Quais produtos das minhas Notas Fiscais mais subiram de preço e em qual mercado devo comprar?',
+  'Faça um diagnóstico financeiro do meu mês e diga onde posso economizar.',
+  'Quais produtos das minhas faturas mais subiram de preço e em qual mercado devo comprar?',
   'Audite minhas assinaturas recorrentes e aponte reajustes ou gastos desnecessários.',
   'Sugira um orçamento mensal realista por categoria com base nos meus dados atuais.',
 ];
@@ -33,9 +39,12 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
   const messages = useLiveQuery(() => db.aiMessages.orderBy('createdAt').toArray(), []) ?? [];
 
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [extractionModel, setExtractionModel] = useState('gemini-2.5-flash');
-  const [analysisModel, setAnalysisModel] = useState('gemini-2.5-flash');
+  const [extractionModel, setExtractionModel] = useState(DEFAULT_EXTRACTION_MODEL);
+  const [analysisModel, setAnalysisModel] = useState(DEFAULT_ANALYSIS_MODEL);
   const [anonymize, setAnonymize] = useState(false);
+
+  const [modelOptions, setModelOptions] = useState(GEMINI_MODELS);
+  const [syncingModels, setSyncingModels] = useState(false);
 
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -46,9 +55,19 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
   useEffect(() => {
     if (!settings) return;
     setApiKeyInput(settings.geminiApiKey);
-    setExtractionModel(settings.extractionModel || 'gemini-2.5-flash');
-    setAnalysisModel(settings.analysisModel || 'gemini-2.5-flash');
+    const fixedExt = migrateLegacyModelId(settings.extractionModel, 'extraction');
+    const fixedAna = migrateLegacyModelId(settings.analysisModel, 'analysis');
+    setExtractionModel(fixedExt);
+    setAnalysisModel(fixedAna);
     setAnonymize(Boolean(settings.anonymizePrompts));
+
+    // Persist automatic migration from deprecated gemini-2.x models immediately
+    if (fixedExt !== settings.extractionModel || fixedAna !== settings.analysisModel) {
+      void updateSettings({
+        extractionModel: fixedExt,
+        analysisModel: fixedAna,
+      });
+    }
   }, [settings]);
 
   async function handleSaveAiConfig(e: React.FormEvent) {
@@ -60,6 +79,38 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
       anonymizePrompts: anonymize,
     });
     onNotify('Configurações do Google Gemini salvas localmente no dispositivo.');
+  }
+
+  async function handleSyncModelsFromGoogle() {
+    if (!apiKeyInput.trim()) {
+      onNotify('Cole sua API Key do Google AI Studio primeiro.');
+      return;
+    }
+    setSyncingModels(true);
+    try {
+      const liveModels = await fetchAvailableGeminiModels(apiKeyInput);
+      if (liveModels.length === 0) {
+        onNotify('Nenhum modelo Gemini compatível retornado para esta chave.');
+        return;
+      }
+      // Merge live models with curated list (deduplicated)
+      const seen = new Set<string>();
+      const merged: { id: string; label: string }[] = [];
+      for (const m of [...liveModels, ...GEMINI_MODELS]) {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          merged.push(m);
+        }
+      }
+      setModelOptions(merged);
+      onNotify(`${liveModels.length} modelo(s) atualizados direto da sua conta Google AI Studio!`);
+    } catch (err) {
+      onNotify(
+        `Não foi possível listar modelos: ${err instanceof Error ? err.message : 'erro de rede'}`,
+      );
+    } finally {
+      setSyncingModels(false);
+    }
   }
 
   async function handleTestConnection() {
@@ -126,10 +177,10 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
     <div className="stack-md">
       <header className="page-header">
         <div>
-          <h1 className="page-title">Central Google AI (Gemini)</h1>
+          <h1 className="page-title">Central Google AI (Gemini 4 & 3)</h1>
           <p className="page-subtitle">
-            Conecte sua própria chave do Google AI Studio para OCR de Notas Fiscais, fallback de
-            notificações e consultoria financeira personalizada — 100% direto do seu aparelho.
+            Conecte sua chave do Google AI Studio com os modelos mais novos (Gemini 4 Carbon/Neon/Hydrogen
+            e Gemini 3.8 / 3.5 Flash-Lite) — 100% direto do seu aparelho.
           </p>
         </div>
         <span className={`tag ${hasKey ? 'tag-brand' : 'tag-warning'}`}>
@@ -145,12 +196,16 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
             <div>
               <h2 className="surface-title">Copiloto Financeiro (Monarch + Origin)</h2>
               <p className="surface-caption">
-                Pergunte qualquer coisa sobre suas despesas, faturas, assinaturas e itens das Notas
-                Fiscais.
+                Pergunte qualquer coisa sobre suas despesas, faturas, moedas, assinaturas e itens
+                das faturas.
               </p>
             </div>
             {messages.length > 0 && (
-              <button type="button" className="btn btn-subtle btn-sm" onClick={() => void clearChat()}>
+              <button
+                type="button"
+                className="btn btn-subtle btn-sm"
+                onClick={() => void clearChat()}
+              >
                 <Trash2 size={13} />
                 Limpar chat
               </button>
@@ -218,7 +273,7 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
             <input
               id="ai-chat-input"
               className="input"
-              placeholder="Ex: Quanto gastei em supermercado e qual item subiu mais?"
+              placeholder="Ex: Compare meus gastos em Portugal vs Polônia este mês"
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               disabled={asking}
@@ -260,32 +315,45 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
               />
             </label>
 
-            <a
-              href="https://aistudio.google.com/apikey"
-              target="_blank"
-              rel="noreferrer"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                fontSize: 12,
-                color: 'var(--brand)',
-                fontWeight: 600,
-                textDecoration: 'none',
-              }}
-            >
-              Gerar chave gratuita ou paga no Google AI Studio
-              <ExternalLink size={12} />
-            </a>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  color: 'var(--brand)',
+                  fontWeight: 600,
+                  textDecoration: 'none',
+                }}
+              >
+                Gerar chave no Google AI Studio
+                <ExternalLink size={12} />
+              </a>
+
+              <button
+                id="btn-sync-gemini-models"
+                type="button"
+                className="btn btn-subtle btn-sm"
+                disabled={syncingModels || !apiKeyInput.trim()}
+                onClick={() => void handleSyncModelsFromGoogle()}
+              >
+                <RefreshCw size={13} />
+                {syncingModels ? 'Buscando...' : 'Atualizar modelos da conta'}
+              </button>
+            </div>
 
             <label className="field" style={{ marginTop: 8 }}>
-              <span className="field-label">Modelo para Extração (Foto de NF + Notificações)</span>
+              <span className="field-label">Modelo para Extração (Foto de Fatura + Notificações)</span>
               <select
                 className="select"
                 value={extractionModel}
                 onChange={(e) => setExtractionModel(e.target.value)}
               >
-                {GEMINI_MODELS.map((m) => (
+                {modelOptions.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
                   </option>
@@ -300,7 +368,7 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
                 value={analysisModel}
                 onChange={(e) => setAnalysisModel(e.target.value)}
               >
-                {GEMINI_MODELS.map((m) => (
+                {modelOptions.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
                   </option>
@@ -350,9 +418,14 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
                   display: 'flex',
                   alignItems: 'flex-start',
                   gap: 8,
+                  wordBreak: 'break-word',
                 }}
               >
-                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                {testResult.ok ? (
+                  <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                ) : (
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                )}
                 <span>{testResult.message}</span>
               </div>
             )}
@@ -383,7 +456,7 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
             <h3 className="surface-title">Uso da IA neste Dispositivo</h3>
             <div className="grid-3" style={{ gap: 10 }}>
               <div className="surface-tight">
-                <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Leituras NF-e</div>
+                <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>Leituras Faturas</div>
                 <div className="mono" style={{ fontWeight: 700, fontSize: 18 }}>
                   {settings?.aiCallsCount?.ocr ?? 0}
                 </div>
