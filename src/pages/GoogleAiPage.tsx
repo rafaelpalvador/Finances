@@ -430,12 +430,12 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+            <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
               <button
                 id="btn-save-gemini-key"
                 type="submit"
                 className="btn btn-primary"
-                style={{ flex: 1 }}
+                style={{ flex: '1 1 160px' }}
               >
                 Salvar Configuração
               </button>
@@ -443,6 +443,7 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
                 id="btn-test-gemini"
                 type="button"
                 className="btn btn-secondary"
+                style={{ flex: '1 1 140px' }}
                 disabled={testing || !apiKeyInput.trim()}
                 onClick={() => void handleTestConnection()}
               >

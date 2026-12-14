@@ -996,6 +996,12 @@ body {
   letter-spacing: -0.02em;
 }
 
+[data-theme='dark'] .surface,
+[data-theme='dark'] .surface-tight,
+[data-theme='dark'] .kpi-card {
+  border-color: var(--border-hairline);
+}
+
 .kpi-card {
   border-color: transparent;
   border-radius: var(--radius-lg);
@@ -1033,6 +1039,7 @@ body {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  max-width: 100%;
 }
 
 .btn:active:not(:disabled) {
@@ -1041,11 +1048,13 @@ body {
 
 .btn-primary {
   background: var(--brand-gradient);
+  color: #ffffff;
   box-shadow: var(--shadow-brand);
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--brand-gradient);
+  color: #ffffff;
   filter: brightness(1.06);
 }
 
@@ -1168,6 +1177,7 @@ body {
 
 .chat-bubble.user {
   background: var(--brand-gradient);
+  color: #ffffff;
   border-bottom-right-radius: 6px;
 }
 
@@ -1175,15 +1185,15 @@ body {
   border-bottom-left-radius: 6px;
 }
 
-/* Toast flutuante em vidro */
+/* Toast flutuante em vidro (18px para suportar 1 ou múltiplas linhas com elegância) */
 .toast {
   background: var(--bg-glass);
   color: var(--ink-primary);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-pill);
-  padding: 13px 20px;
+  border-radius: 18px;
+  padding: 13px 18px;
   font-weight: 600;
 }
 
@@ -1225,7 +1235,7 @@ body {
     background: var(--bg-glass);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
-    border-bottom-color: transparent;
+    border-bottom: 1px solid var(--border-hairline);
   }
 
   .main-content {

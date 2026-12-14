@@ -60,6 +60,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "Nexo Finanças ${GITHUB_REF_NAME}"
+          name: "Nexo Finanças ${{ github.ref_name }}"
           files: nexo-financas-*.apk
           generate_release_notes: true

@@ -9,6 +9,7 @@ import {
   listenForSharedGalleryImages,
   type SharedImagePayload,
 } from './services/shareBridge';
+import { syncNativeSystemTheme } from './services/systemThemeBridge';
 import { DashboardPage } from './pages/DashboardPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { ReceiptsPage } from './pages/ReceiptsPage';
@@ -89,8 +90,18 @@ export function App() {
   const primaryCurrency: CurrencyCode = settings?.primaryCurrency ?? 'EUR';
 
   useEffect(() => {
+    const isDark = theme === 'dark';
     document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', isDark ? '#000000' : '#F5F5F7');
+    }
+    void syncNativeSystemTheme(isDark);
   }, [theme]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [activeTab]);
 
   async function toggleTheme() {
     await updateSettings({ theme: theme === 'light' ? 'dark' : 'light' });

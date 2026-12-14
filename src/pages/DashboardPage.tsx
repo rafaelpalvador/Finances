@@ -268,8 +268,16 @@ export function DashboardPage({
                 }}
                 onClick={() => onChangeCurrency(w.cur)}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 12.5 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 6,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <strong style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}>
                     {meta?.flag} {w.cur}
                   </strong>
                   <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
@@ -313,7 +321,7 @@ export function DashboardPage({
               {formatMoney(0, primaryCurrency)} (sua chave do Google Gemini e moeda são mantidas).
             </p>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-secondary btn-sm"

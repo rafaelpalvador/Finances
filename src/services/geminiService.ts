@@ -514,10 +514,10 @@ export async function askGeminiCopilot(userQuestion: string): Promise<{
   if (!settings.geminiApiKey.trim()) {
     return {
       modelUsed: 'motor-local-offline',
-      answer: `**Modo Offline Ativo (sem chave Gemini configurada):**\n\nResumo multi-moeda atual (base **${settings.primaryCurrency}**):\n\n${context
+      answer: `Modo Offline Ativo (sem chave Gemini configurada)\n\nResumo multi-moeda atual (base ${settings.primaryCurrency}):\n\n${context
         .split('\n')
         .slice(0, 8)
-        .join('\n')}\n\nPara análises aprofundadas entre países/moedas (ex: custo de vida Portugal vs Polônia) e leitura automática de faturas em foto, cole sua **Google AI Studio API Key** ao lado.`,
+        .join('\n')}\n\nPara análises aprofundadas entre países/moedas (ex.: custo de vida Portugal vs Polônia) e leitura automática de fotos e PDFs de faturas, cole sua Google AI Studio API Key ao lado.`,
     };
   }
 

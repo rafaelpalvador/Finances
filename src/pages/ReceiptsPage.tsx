@@ -577,7 +577,7 @@ export function ReceiptsPage({
                 Ajuste moeda, estabelecimento, data real ou qualquer item antes de salvar.
               </p>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-secondary"

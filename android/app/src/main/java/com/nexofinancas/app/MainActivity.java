@@ -3,7 +3,6 @@ package com.nexofinancas.app;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
@@ -12,7 +11,6 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -24,6 +22,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NotificationCapturePlugin.class);
         registerPlugin(ShareIntentPlugin.class);
+        registerPlugin(SystemThemePlugin.class);
         super.onCreate(savedInstanceState);
 
         clearWebViewCacheOnUpgrade();
@@ -31,13 +30,9 @@ public class MainActivity extends BridgeActivity {
         Window window = getWindow();
         WindowCompat.setDecorFitsSystemWindows(window, false);
 
-        View decorView = window.getDecorView();
-        decorView.setBackgroundColor(Color.parseColor("#FFFFFF"));
-        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
-        if (controller != null) {
-            controller.setAppearanceLightStatusBars(true);
-            controller.setAppearanceLightNavigationBars(true);
-        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_APP, MODE_PRIVATE);
+        boolean isDark = prefs.getBoolean(SystemThemePlugin.KEY_IS_DARK, false);
+        SystemThemePlugin.applySystemBars(this, isDark);
 
         View contentView = findViewById(android.R.id.content);
         if (contentView != null) {
