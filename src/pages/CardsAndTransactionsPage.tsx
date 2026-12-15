@@ -10,7 +10,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { db } from '../db/database';
-import { computeInstallmentProjections } from '../services/analyticsService';
+import {
+  computeInstallmentParcelAmount,
+  computeInstallmentProjections,
+} from '../services/analyticsService';
 import {
   convertCurrency,
   DEFAULT_EUR_RATES,
@@ -58,6 +61,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
   const [accountId, setAccountId] = useState('');
   const [date, setDate] = useState(todayISO());
   const [installments, setInstallments] = useState(1);
+  const [installmentAmountMode, setInstallmentAmountMode] = useState<'total' | 'per_parcel'>('total');
 
   useEffect(() => {
     if (accounts.length > 0 && !accounts.some((a) => a.id === accountId)) {
@@ -108,20 +112,38 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
       return;
     }
 
+    const isInstallment = type === 'expense' && installments > 1;
+    let txAmount = Number(numeric.toFixed(2));
+    let installmentTotalAmount: number | undefined;
+    if (isInstallment) {
+      if (installmentAmountMode === 'total') {
+        installmentTotalAmount = Number(numeric.toFixed(2));
+        txAmount = computeInstallmentParcelAmount(installmentTotalAmount, installments, 1);
+      } else {
+        txAmount = Number(numeric.toFixed(2));
+        installmentTotalAmount = Number((txAmount * installments).toFixed(2));
+      }
+    }
+
     const targetAccountId = accountId || accounts[0]?.id || 'acc_revolut_eur';
     const tx: Transaction = {
       id: uid('tx'),
       type,
-      amount: numeric,
+      amount: txAmount,
       currency: txCurrency,
       merchant: merchant.trim(),
+      description:
+        isInstallment && installmentTotalAmount
+          ? `Parcela 1/${installments} (total ${formatMoney(installmentTotalAmount, txCurrency)})`
+          : undefined,
       date,
       category: type === 'income' ? 'Salário & Receitas' : category,
       accountId: targetAccountId,
       status: 'confirmed',
       origin: 'manual',
-      installmentCurrent: installments > 1 ? 1 : undefined,
-      installmentTotal: installments > 1 ? installments : undefined,
+      installmentCurrent: isInstallment ? 1 : undefined,
+      installmentTotal: isInstallment ? installments : undefined,
+      installmentTotalAmount,
       createdAt: new Date().toISOString(),
     };
 
@@ -130,7 +152,7 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
       const acc = await db.accounts.get(targetAccountId);
       if (acc) {
         const convertedForAcc = convertCurrency(
-          numeric,
+          txAmount,
           txCurrency,
           acc.currency ?? primaryCurrency,
           eurRates,
@@ -150,8 +172,13 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
     setMerchant('');
     setAmount('');
     setInstallments(1);
+    setInstallmentAmountMode('total');
     setShowNewTx(false);
-    onNotify(`Lançamento de ${formatMoney(numeric, txCurrency)} salvo.`);
+    onNotify(
+      isInstallment && installmentTotalAmount
+        ? `Compra parcelada salva: ${installments}x de ${formatMoney(txAmount, txCurrency)} (total ${formatMoney(installmentTotalAmount, txCurrency)}).`
+        : `Lançamento de ${formatMoney(txAmount, txCurrency)} salvo.`,
+    );
   }
 
   async function deleteTransaction(tx: Transaction) {
@@ -365,7 +392,53 @@ export function CardsAndTransactionsPage({ onNotify }: CardsAndTransactionsPageP
               </label>
             </div>
           </div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+          {type === 'expense' && installments > 1 && (
+            <div
+              className="surface-tight"
+              style={{
+                background: 'var(--bg-subtle)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <label className="field" style={{ flex: '1 1 220px' }}>
+                <span className="field-label">O valor digitado acima é:</span>
+                <select
+                  className="select"
+                  value={installmentAmountMode}
+                  onChange={(e) =>
+                    setInstallmentAmountMode(e.target.value as 'total' | 'per_parcel')
+                  }
+                >
+                  <option value="total">Valor total da compra (dividir em {installments}x)</option>
+                  <option value="per_parcel">Valor de cada parcela mensal</option>
+                </select>
+              </label>
+              {(() => {
+                const n = Number(amount.replace(',', '.'));
+                if (!Number.isFinite(n) || n <= 0) return null;
+                const parcelVal =
+                  installmentAmountMode === 'total'
+                    ? computeInstallmentParcelAmount(n, installments, 1)
+                    : Number(n.toFixed(2));
+                const totalVal =
+                  installmentAmountMode === 'total'
+                    ? Number(n.toFixed(2))
+                    : Number((n * installments).toFixed(2));
+                return (
+                  <div style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                    Fatura mensal:{' '}
+                    <strong className="mono">{formatMoney(parcelVal, txCurrency)}/mês</strong> ·
+                    Total: <strong className="mono">{formatMoney(totalVal, txCurrency)}</strong>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-secondary" onClick={() => setShowNewTx(false)}>
               Cancelar
             </button>

@@ -233,8 +233,9 @@ export function computeSafeToSpend(params: {
   const daysLeftInMonth = Math.max(1, daysInMonth - today.getDate() + 1);
 
   const monthTx = params.transactions.filter((t) => t.date.startsWith(currentMonth));
+  // Only confirmed incomes count as available money; pending expenses remain prudently reserved
   const loggedIncome = monthTx
-    .filter((t) => t.type === 'income')
+    .filter((t) => t.type === 'income' && t.status !== 'pending_review')
     .reduce(
       (s, t) => s + convertCurrency(t.amount, t.currency ?? primaryCurrency, primaryCurrency, eurRates),
       0,
@@ -242,7 +243,7 @@ export function computeSafeToSpend(params: {
   const monthIncome = Math.max(params.expectedIncome, loggedIncome);
 
   const refunds = monthTx
-    .filter((t) => t.type === 'refund')
+    .filter((t) => t.type === 'refund' && t.status !== 'pending_review')
     .reduce(
       (s, t) => s + convertCurrency(t.amount, t.currency ?? primaryCurrency, primaryCurrency, eurRates),
       0,
@@ -337,6 +338,27 @@ export function computeCategoryBreakdown(
     .sort((a, b) => b.spent - a.spent);
 }
 
+/**
+ * Computes the cent-accurate monthly installment amount for a given parcel (1-indexed),
+ * adjusting the final parcel by any rounding remainder so the sum of all parcels equals totalPurchaseAmount.
+ */
+export function computeInstallmentParcelAmount(
+  totalPurchaseAmount: number,
+  installmentTotal: number,
+  parcelNumber: number,
+): number {
+  if (!Number.isFinite(totalPurchaseAmount) || totalPurchaseAmount <= 0 || installmentTotal <= 1) {
+    return Number(Math.max(0, totalPurchaseAmount || 0).toFixed(2));
+  }
+  const totalCents = Math.round(totalPurchaseAmount * 100);
+  const baseCents = Math.floor(totalCents / installmentTotal);
+  if (parcelNumber >= installmentTotal) {
+    const lastCents = totalCents - baseCents * (installmentTotal - 1);
+    return Number((lastCents / 100).toFixed(2));
+  }
+  return Number((baseCents / 100).toFixed(2));
+}
+
 export interface InstallmentProjection {
   monthLabel: string;
   monthKey: string;
@@ -381,16 +403,20 @@ export function computeInstallmentProjections(
 
     for (const tx of installmentTx) {
       const futureParcel = (tx.installmentCurrent ?? 1) + offset;
-      if (futureParcel <= (tx.installmentTotal ?? 1)) {
+      const totalParcels = tx.installmentTotal ?? 1;
+      if (futureParcel <= totalParcels) {
         const origCur = tx.currency ?? primaryCurrency;
-        const conv = convertCurrency(tx.amount, origCur, primaryCurrency, eurRates);
+        const parcelOrigAmount = tx.installmentTotalAmount
+          ? computeInstallmentParcelAmount(tx.installmentTotalAmount, totalParcels, futureParcel)
+          : tx.amount;
+        const conv = convertCurrency(parcelOrigAmount, origCur, primaryCurrency, eurRates);
         total += conv;
         items.push({
           merchant: tx.merchant,
           amount: Number(conv.toFixed(2)),
-          originalAmount: tx.amount,
+          originalAmount: parcelOrigAmount,
           originalCurrency: origCur,
-          installmentLabel: `${futureParcel}/${tx.installmentTotal}`,
+          installmentLabel: `${futureParcel}/${totalParcels}`,
           accountName: accountMap.get(tx.accountId) ?? 'Cartão',
         });
       }

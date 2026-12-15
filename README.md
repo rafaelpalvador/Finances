@@ -1,40 +1,46 @@
-# Nexo Finanças
+# Nexo Finanças (`v1.6.0`)
 
-Aplicativo pessoal de finanças **100% local-first** (React + TypeScript + Vite + PWA + Capacitor Android + IndexedDB), reunindo as melhores funcionalidades dos principais apps pagos de finanças pessoais com espaço dedicado para **Google AI (Gemini)**.
+Aplicativo de controle financeiro pessoal **local-first** e **multi-moeda** (Europa, Portugal, Polônia e Brasil) com captura automática de notificações de compras no Android, leitura de fotos/PDFs de faturas item a item, leitor nativo de QR Code fiscal e Copiloto Financeiro com **Google Gemini**.
 
-## Funcionalidades Principais
+## Instalação no Android (Obtainium)
 
-- **Captura de Notificações de Compras (Android Nativo + Simulador Web):**
-  - Serviço nativo Android (`PurchaseNotificationListener` + `NotificationCapturePlugin`) com **allow-list** por aplicativo bancário brasileiro (Nubank, Itaú, Inter, C6, Mercado Pago, Bradesco, Santander, PicPay).
-  - Motor híbrido: **Regex BR local + filtro anti-spam + detecção de duplicidade** com **fallback automático para o Google Gemini** caso o banco altere o texto da notificação.
-- **Scanner de Notas Fiscais (NF-e / NFC-e / Cupom) Item a Item:**
-  - Upload de foto / câmera com extração linha a linha via **Google Gemini Vision** (estabelecimento, CNPJ, data real da emissão, quantidade, unidade `UN/KG/L/PCT`, valor unitário, desconto e categoria de cada item) + leitor/colagem de chave QR Code NFC-e.
-  - **Reconciliação Automática (Notificação ↔ Nota Fiscal):** detecta compras já capturadas via notificação e anexa os produtos da nota sem duplicar o gasto.
-  - **Split Automático por Categoria:** divide automaticamente uma mesma nota de supermercado entre *Alimentação*, *Casa & Limpeza*, *Pet*, *Saúde*, etc.
-- **Inflação Pessoal & Duelo de Mercados:**
-  - Calcula a inflação real do seu carrinho com base nos itens extraídos das NFs, acompanha evolução de preço por produto e mostra em qual mercado cada item saiu mais barato.
-- **Dashboard Premium & Gestão Brasileira:**
-  - Indicador **"Livre para Gastar"** (mensal e por dia, já descontando contas fixas e meta de poupança).
-  - Fila **"Para Revisar"** em 1 toque (correções ensinam novas regras de categorização).
-  - Gráfico interativo de **Fluxo de Caixa Sankey**.
-  - **Cartões de Crédito BR** com limite, fechamento/vencimento e projeção de compras parceladas nos próximos meses + **Radar de Assinaturas** com alertas de reajuste.
-- **Central Google AI (Gemini):**
-  - Espaço dedicado para inserir sua **API Key do Google AI Studio** (salva apenas no IndexedDB local), escolher o modelo por tarefa (`gemini-2.5-flash` / `gemini-2.5-pro`), testar conexão e conversar com o **Copiloto Financeiro** sobre seus dados reais.
+Adicione a URL do repositório diretamente no **Obtainium** para receber atualizações assinadas automaticamente:
 
-## Como Executar Localmente
+```
+https://github.com/rafaelpalvador/Finances
+```
+
+Ou baixe o APK assinado mais recente em [GitHub Releases](https://github.com/rafaelpalvador/Finances/releases/latest).
+
+## Principais Recursos
+
+- **Multi-Moeda Europeu & Global:** suporte nativo a `EUR`, `PLN`, `BRL`, `GBP`, `USD`, `CHF`, `CZK`, `HUF`, `SEK`, `DKK`, `NOK`, `CAD` e `JPY` com taxas ao vivo do Banco Central Europeu (BCE) e Carteira Multi-Moeda no Dashboard.
+- **Captura Automática de Notificações Android (`PurchaseNotificationListener`):**
+  - Allow-list configurável por banco (respeita inclusive desligar 100% dos bancos).
+  - Fila persistente com `eventId` único e confirmação (`ackNotifications`) após persistência no IndexedDB — sem duplicações nem perda de dados.
+  - Parser híbrido em PT/PL/EN + fallback opcional com Google Gemini e filtro anti-spam.
+- **Scanner de Faturas, Fotos, PDFs & QR Code Fiscal:**
+  - **Leitor nativo de QR Code Android (Google ML Kit Code Scanner com auto-zoom)** + fallback WebView/foto offline.
+  - Parser 100% offline para **Portugal AT / e-Fatura** (NIF, loja, data, IVA, ATCUD e valor total exato), **Brasil SAT-CF-e / NFC-e / PIX EMV** e **Europa SEPA EPC**.
+  - Upload da Galeria nativa, envio de **PDFs multipágina** e recebimento direto via menu *Compartilhar → Nexo Finanças*.
+  - Reconciliação inteligente entre notificação bancária e fatura com ajuste atômico de diferença no saldo da conta.
+- **Gestão Financeira Completa:**
+  - Fluxo direto **+ Adicionar Dinheiro** (salário, transferências, depósitos, reembolsos).
+  - Cálculo preciso de **compras parceladas** (separa valor total da compra da parcela mensal com arredondamento exato de centavos na última parcela).
+  - **Inflação Pessoal & Duelo de Mercados**, **Livre para Gastar** (sem inflar com receitas pendentes), **Sankey de Fluxo de Caixa**, **Radar de Assinaturas** e migração segura de vínculos ao excluir contas.
+- **Google AI (Gemini 4 & 3):**
+  - Modelos atuais configuráveis (`gemini-3.5-flash-lite`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`) + sincronização ao vivo dos modelos disponíveis na sua chave.
+  - Opção de anonimização aplicada ao Chat **e** ao fallback de Notificações (mascarando banco, final do cartão e documentos).
+- **Privacidade & Segurança Local-First:**
+  - `android:allowBackup="false"` (dados financeiros e filas de notificações nunca sobem para backup automático na nuvem).
+  - Exportação JSON sem a chave da API Gemini e exportação CSV protegida contra *CSV Formula Injection*.
+
+## Desenvolvimento & Testes
 
 ```bash
 npm install
-npm run dev
+npm run lint       # Oxlint
+npm test           # Suíte de testes automatizados (Vitest + fake-indexeddb)
+npm run build      # TypeScript + Vite 8 (com code-splitting)
+npm run cap:sync   # Sincroniza dist/ para o projeto Android Capacitor
 ```
-
-## Gerar App Android (Capacitor)
-
-O projeto Android já está configurado na pasta `android/` com `PurchaseNotificationListener.java` e `NotificationCapturePlugin.java` registrados no `MainActivity.java` e `AndroidManifest.xml`.
-
-```bash
-npm run cap:sync
-npm run cap:open
-```
-
-No Android Studio, conecte seu celular Android (ou emulador), clique em **Run**, abra a aba **Notificações** no app e toque em **Conceder Acesso às Notificações**.

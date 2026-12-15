@@ -391,9 +391,11 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Shield size={15} color="var(--brand)" />
                 <div>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>Anonimizar nomes no chat</div>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    Anonimizar dados sensíveis (Chat & Notificações)
+                  </div>
                   <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
-                    Oculta nomes de bancos e lojas ao enviar contexto para IA
+                    Oculta bancos, lojas, final do cartão e documentos antes de enviar ao Gemini
                   </div>
                 </div>
               </div>
@@ -406,6 +408,22 @@ export function GoogleAiPage({ onNotify }: GoogleAiPageProps) {
               >
                 <span className="toggle-knob" />
               </button>
+            </div>
+
+            <div
+              className="surface-tight"
+              style={{
+                background: 'var(--bg-subtle)',
+                fontSize: 11.5,
+                color: 'var(--ink-secondary)',
+                lineHeight: 1.45,
+              }}
+            >
+              <strong>Transparência & Privacidade:</strong> seus dados ficam 100% locais no aparelho
+              (backup automático do Android desativado). Quando sua chave Gemini está configurada,
+              são enviados diretamente à API do Google apenas: (1) fotos/PDFs que você escolher
+              escanear, (2) perguntas do chat e (3) notificações que o parser local não conseguir
+              interpretar (respeitando a opção de anonimização acima).
             </div>
 
             {testResult && (

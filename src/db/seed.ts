@@ -734,10 +734,10 @@ export async function ensureSeeded(force = false): Promise<void> {
     {
       id: 'tx_nubank_br',
       type: 'expense',
-      amount: 289.9,
+      amount: 48.32,
       currency: 'BRL',
       merchant: 'Amazon Brasil (Parcelado)',
-      description: 'Compra no cartão BR convertida automaticamente',
+      description: 'Parcela 2/6 (total R$ 289,90) no cartão BR convertida automaticamente',
       date: daysAgoISO(6),
       time: '15:10',
       category: 'Lazer & Compras',
@@ -746,6 +746,7 @@ export async function ensureSeeded(force = false): Promise<void> {
       origin: 'notification',
       installmentCurrent: 2,
       installmentTotal: 6,
+      installmentTotalAmount: 289.9,
       createdAt: new Date(Date.now() - 6 * 86400000).toISOString(),
     },
     {

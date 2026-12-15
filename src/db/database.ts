@@ -97,6 +97,21 @@ export class NexoFinanceDB extends Dexie {
             if (!s.exchangeRatesToEur) s.exchangeRatesToEur = { ...DEFAULT_EUR_RATES };
           });
       });
+
+    // v3: Permanent notification eventId index for reliable native queue ack & deduplication
+    this.version(3).stores({
+      accounts: 'id, type, institution, currency',
+      transactions: 'id, date, type, category, accountId, status, origin, receiptId, currency',
+      receipts: 'id, purchaseDate, storeName, transactionId, currency',
+      receiptItems: 'id, receiptId, normalizedName, category, storeName, purchaseDate, currency',
+      notificationRules: 'id, packageName, enabled, region',
+      rawNotifications: 'id, nativeEventId, packageName, receivedAt, status',
+      categoryLearnings: 'id, keyword, scope',
+      subscriptions: 'id, nextBillingDate, active, currency',
+      budgets: 'id, category',
+      aiMessages: 'id, createdAt',
+      settings: 'id',
+    });
   }
 }
 

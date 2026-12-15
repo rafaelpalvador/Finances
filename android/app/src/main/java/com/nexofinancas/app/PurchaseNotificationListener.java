@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -27,8 +28,11 @@ public class PurchaseNotificationListener extends NotificationListenerService {
 
     public static final String PREFS_NAME = "nexo_notification_prefs";
     public static final String KEY_ALLOWED_PACKAGES = "allowed_packages";
+    public static final String KEY_ALLOWLIST_CONFIGURED = "allowlist_configured";
     public static final String KEY_PENDING_QUEUE = "pending_notifications";
     public static final String ACTION_NOTIFICATION_CAPTURED = "com.nexofinancas.app.NOTIFICATION_CAPTURED";
+
+    private static final Object QUEUE_LOCK = new Object();
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
@@ -54,16 +58,18 @@ public class PurchaseNotificationListener extends NotificationListenerService {
 
         String appName = resolveAppLabel(packageName);
         String receivedAt = toIsoUtc(sbn.getPostTime());
+        String eventId = UUID.randomUUID().toString();
 
         try {
             JSONObject payload = new JSONObject();
+            payload.put("eventId", eventId);
             payload.put("packageName", packageName);
             payload.put("appName", appName);
             payload.put("title", title);
             payload.put("text", text);
             payload.put("receivedAt", receivedAt);
 
-            enqueueNotification(payload);
+            enqueueNotification(this, payload);
 
             Intent broadcast = new Intent(ACTION_NOTIFICATION_CAPTURED);
             broadcast.setPackage(getPackageName());
@@ -76,9 +82,16 @@ public class PurchaseNotificationListener extends NotificationListenerService {
 
     private boolean isPackageAllowed(String pkg) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        boolean configured = prefs.getBoolean(KEY_ALLOWLIST_CONFIGURED, false);
         Set<String> allowed = prefs.getStringSet(KEY_ALLOWED_PACKAGES, null);
+
+        if (configured) {
+            // Respeita explicitamente inclusive uma lista intencionalmente vazia (todos os bancos desligados)
+            return allowed != null && allowed.contains(pkg);
+        }
+
         if (allowed == null || allowed.isEmpty()) {
-            // Allow-list padrão inicial: Europa, Portugal, Polônia e Brasil
+            // Allow-list padrão apenas antes da primeira sincronização com o app
             Set<String> defaults = new HashSet<>();
             defaults.add("com.revolut.revolut");
             defaults.add("com.transferwise.android");
@@ -98,18 +111,54 @@ public class PurchaseNotificationListener extends NotificationListenerService {
         return allowed.contains(pkg);
     }
 
-    private synchronized void enqueueNotification(JSONObject payload) {
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String existing = prefs.getString(KEY_PENDING_QUEUE, "[]");
-        try {
-            JSONArray queue = new JSONArray(existing);
-            queue.put(payload);
-            // Mantém até 200 notificações em buffer offline
-            while (queue.length() > 200) {
-                queue.remove(0);
+    public static void enqueueNotification(Context context, JSONObject payload) {
+        synchronized (QUEUE_LOCK) {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String existing = prefs.getString(KEY_PENDING_QUEUE, "[]");
+            try {
+                JSONArray queue = new JSONArray(existing);
+                queue.put(payload);
+                // Mantém até 200 notificações em buffer offline
+                while (queue.length() > 200) {
+                    queue.remove(0);
+                }
+                prefs.edit().putString(KEY_PENDING_QUEUE, queue.toString()).apply();
+            } catch (Exception ignored) {
             }
-            prefs.edit().putString(KEY_PENDING_QUEUE, queue.toString()).apply();
-        } catch (Exception ignored) {
+        }
+    }
+
+    public static JSONArray peekPendingNotifications(Context context) {
+        synchronized (QUEUE_LOCK) {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_PENDING_QUEUE, "[]");
+            try {
+                return new JSONArray(raw);
+            } catch (Exception e) {
+                return new JSONArray();
+            }
+        }
+    }
+
+    public static void ackPendingNotifications(Context context, Set<String> ackedIds) {
+        if (ackedIds == null || ackedIds.isEmpty()) return;
+        synchronized (QUEUE_LOCK) {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_PENDING_QUEUE, "[]");
+            try {
+                JSONArray current = new JSONArray(raw);
+                JSONArray remaining = new JSONArray();
+                for (int i = 0; i < current.length(); i++) {
+                    JSONObject item = current.optJSONObject(i);
+                    if (item == null) continue;
+                    String id = item.optString("eventId", "");
+                    if (id.isEmpty() || !ackedIds.contains(id)) {
+                        remaining.put(item);
+                    }
+                }
+                prefs.edit().putString(KEY_PENDING_QUEUE, remaining.toString()).apply();
+            } catch (Exception ignored) {
+            }
         }
     }
 

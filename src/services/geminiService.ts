@@ -179,6 +179,30 @@ export async function testGeminiConnection(
   }
 }
 
+/**
+ * Masks sensitive identifiers (card last-4 digits, CPF/CNPJ/NIF/IBAN, bank app name)
+ * before sending notification text to Gemini when anonymizePrompts is enabled.
+ */
+export function anonymizeNotificationForAi(input: {
+  appName: string;
+  title: string;
+  text: string;
+}): { appName: string; title: string; text: string } {
+  const maskSensitive = (s: string) =>
+    s
+      .replace(/(final|ending\s+in|ko[nń]c[oó]wka)\s*\d{4}/gi, '$1 XXXX')
+      .replace(/\*{2,4}\s*\d{4}/g, '**** XXXX')
+      .replace(/\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, '[IBAN]')
+      .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, '[DOC]')
+      .replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, '[CNPJ]');
+
+  return {
+    appName: 'Banco',
+    title: maskSensitive(input.title),
+    text: maskSensitive(input.text),
+  };
+}
+
 export async function parseNotificationWithGemini(input: {
   appName: string;
   title: string;
@@ -201,6 +225,8 @@ export async function parseNotificationWithGemini(input: {
   if (!settings.geminiApiKey.trim()) {
     throw new Error('Chave da API do Google Gemini não configurada.');
   }
+
+  const safeInput = settings.anonymizePrompts ? anonymizeNotificationForAi(input) : input;
 
   const ai = new GoogleGenAI({ apiKey: settings.geminiApiKey.trim() });
   const prompt = `Você é um parser financeiro internacional de notificações bancárias (Europa: Portugal, Polônia, UE, Reino Unido; Brasil; EUA).
@@ -225,9 +251,9 @@ Regras:
 - Ignore ofertas de empréstimo, promoções, upgrades e lembretes de fatura -> isPurchase=false, isMarketing=true.
 - Limpe o nome do estabelecimento.
 
-App: ${input.appName}
-Título: ${input.title}
-Texto: ${input.text}`;
+App: ${safeInput.appName}
+Título: ${safeInput.title}
+Texto: ${safeInput.text}`;
 
   const response = await ai.models.generateContent({
     model: migrateLegacyModelId(settings.extractionModel, 'extraction'),

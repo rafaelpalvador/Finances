@@ -28,9 +28,11 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Install dependencies & sync Capacitor
+      - name: Install dependencies, lint, test & sync Capacitor
         run: |
           npm ci
+          npm run lint
+          npm test
           npm run cap:sync
 
       - name: Decode Release Keystore (consistent Obtainium signing)

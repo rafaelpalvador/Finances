@@ -95,6 +95,7 @@ export interface Transaction {
   rawNotificationId?: string;
   installmentCurrent?: number;
   installmentTotal?: number;
+  installmentTotalAmount?: number; // full purchase value when split into installments (amount holds the monthly parcel)
   categorySplits?: CategorySplit[];
   isRecurring?: boolean;
   tags?: string[];
@@ -152,6 +153,7 @@ export interface NotificationRule {
 
 export interface RawNotification {
   id: string;
+  nativeEventId?: string;
   packageName: string;
   appName: string;
   title: string;

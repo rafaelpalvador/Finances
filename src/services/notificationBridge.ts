@@ -9,6 +9,7 @@ export interface NotificationCapturePlugin {
   getPendingNotifications(): Promise<{
     notifications: IncomingNotificationPayload[];
   }>;
+  ackNotifications(options: { ids: string[] }): Promise<void>;
   addListener(
     eventName: 'notificationReceived',
     listenerFunc: (payload: IncomingNotificationPayload) => void,
@@ -56,12 +57,32 @@ export async function flushPendingNativeNotifications(): Promise<number> {
   if (!isAndroidNative()) return 0;
   try {
     const res = await NotificationCapture.getPendingNotifications();
-    let count = 0;
+    const ackedIds: string[] = [];
+    let newCount = 0;
+
     for (const item of res.notifications ?? []) {
-      await ingestNotification(item);
-      count += 1;
+      try {
+        const result = await ingestNotification(item);
+        if (item.eventId) {
+          ackedIds.push(item.eventId);
+        }
+        if (!result.alreadyProcessed && result.raw.status === 'parsed') {
+          newCount += 1;
+        }
+      } catch {
+        // Leave failed item unacknowledged in native queue for retry on next flush
+      }
     }
-    return count;
+
+    if (ackedIds.length > 0) {
+      try {
+        await NotificationCapture.ackNotifications({ ids: ackedIds });
+      } catch {
+        // Next flush will deduplicate safely via nativeEventId index
+      }
+    }
+
+    return newCount;
   } catch {
     return 0;
   }
@@ -81,8 +102,17 @@ export async function startNativeNotificationListener(
   const handle = await NotificationCapture.addListener(
     'notificationReceived',
     async (payload) => {
-      await ingestNotification(payload);
-      if (onCaptured) onCaptured(1);
+      try {
+        const result = await ingestNotification(payload);
+        if (payload.eventId) {
+          await NotificationCapture.ackNotifications({ ids: [payload.eventId] });
+        }
+        if (!result.alreadyProcessed && result.raw.status === 'parsed' && onCaptured) {
+          onCaptured(1);
+        }
+      } catch {
+        // Item remains safely persisted in native queue for next flush
+      }
     },
   );
 

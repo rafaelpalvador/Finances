@@ -1,4 +1,5 @@
 import { db, getSettings } from '../db/database';
+import { computeInstallmentParcelAmount } from './analyticsService';
 import {
   convertCurrency,
   type CurrencyCode,
@@ -13,6 +14,7 @@ import { normalizeText, todayISO, uid } from '../utils/format';
 import { parseNotificationWithGemini } from './geminiService';
 
 export interface IncomingNotificationPayload {
+  eventId?: string;
   packageName: string;
   appName: string;
   title: string;
@@ -237,20 +239,26 @@ export function extractAmountAndCurrency(
   return { amount: null, currency: fallbackCurrency, currencyExplicit: false };
 }
 
-function extractInstallments(text: string): { current?: number; total?: number } {
-  const slash = text.match(/(\d{1,2})\s*\/\s*(\d{1,2})/);
+function extractInstallments(text: string): {
+  current?: number;
+  total?: number;
+  amountIsPerInstallment?: boolean;
+} {
+  const slash = text.match(/(?:parcela\s+)?(\d{1,2})\s*\/\s*(\d{1,2})/i);
   if (slash) {
     const cur = Number(slash[1]);
     const tot = Number(slash[2]);
     if (cur >= 1 && tot > 1 && tot <= 48 && cur <= tot) {
-      return { current: cur, total: tot };
+      const explicitParcelWord = /parcela\s+\d{1,2}\s*\/\s*\d{1,2}/i.test(text);
+      return { current: cur, total: tot, amountIsPerInstallment: explicitParcelWord };
     }
   }
   const times = text.match(/em\s+(\d{1,2})\s*x/i);
   if (times) {
     const tot = Number(times[1]);
     if (tot > 1 && tot <= 48) {
-      return { current: 1, total: tot };
+      // Bank push notifications like "Compra de R$ 119,90 ... em 6x" report the TOTAL purchase amount
+      return { current: 1, total: tot, amountIsPerInstallment: false };
     }
   }
   return {};
@@ -312,14 +320,26 @@ function extractMerchantLocally(title: string, text: string): string | null {
 
 export async function ingestNotification(
   payload: IncomingNotificationPayload,
-): Promise<{ raw: RawNotification; transaction?: Transaction }> {
+): Promise<{ raw: RawNotification; transaction?: Transaction; alreadyProcessed?: boolean }> {
   const receivedAt = payload.receivedAt ?? new Date().toISOString();
   const fullText = `${payload.title} ${payload.text}`;
 
+  // 1. Permanent O(log N) deduplication by native eventId (no 15-item window limit!)
+  if (payload.eventId) {
+    const existingByEventId = await db.rawNotifications
+      .where('nativeEventId')
+      .equals(payload.eventId)
+      .first();
+    if (existingByEventId) {
+      return { raw: existingByEventId, alreadyProcessed: true };
+    }
+  }
+
+  // 2. Fallback content-based 3-minute deduplication for manual simulator / legacy events
   const recentRaw = await db.rawNotifications
     .orderBy('receivedAt')
     .reverse()
-    .limit(15)
+    .limit(100)
     .toArray();
 
   const isDuplicate = recentRaw.some(
@@ -332,6 +352,7 @@ export async function ingestNotification(
   if (isDuplicate) {
     const dup: RawNotification = {
       id: uid('notif'),
+      nativeEventId: payload.eventId,
       packageName: payload.packageName,
       appName: payload.appName,
       title: payload.title,
@@ -342,12 +363,13 @@ export async function ingestNotification(
       reason: 'Notificação duplicada ignorada (mesmo texto nos últimos 3 min)',
     };
     await db.rawNotifications.put(dup);
-    return { raw: dup };
+    return { raw: dup, alreadyProcessed: true };
   }
 
   if (MARKETING_PATTERNS.some((re) => re.test(fullText))) {
     const ignored: RawNotification = {
       id: uid('notif'),
+      nativeEventId: payload.eventId,
       packageName: payload.packageName,
       appName: payload.appName,
       title: payload.title,
@@ -408,6 +430,7 @@ export async function ingestNotification(
       if (aiResult.isMarketing || !aiResult.isPurchase || aiResult.amount <= 0) {
         const ignored: RawNotification = {
           id: uid('notif'),
+          nativeEventId: payload.eventId,
           packageName: payload.packageName,
           appName: payload.appName,
           title: payload.title,
@@ -430,6 +453,7 @@ export async function ingestNotification(
       installments = {
         current: aiResult.installmentCurrent,
         total: aiResult.installmentTotal,
+        amountIsPerInstallment: installments.amountIsPerInstallment ?? false,
       };
       cardLast4 = aiResult.cardLast4 ?? cardLast4;
       parserUsed = 'gemini_ai';
@@ -443,6 +467,7 @@ export async function ingestNotification(
   if (!amount) {
     const failed: RawNotification = {
       id: uid('notif'),
+      nativeEventId: payload.eventId,
       packageName: payload.packageName,
       appName: payload.appName,
       title: payload.title,
@@ -457,6 +482,20 @@ export async function ingestNotification(
     };
     await db.rawNotifications.put(failed);
     return { raw: failed };
+  }
+
+  // Separate full purchase amount from monthly parcel amount on installment purchases
+  let txAmount = Number(amount.toFixed(2));
+  let installmentTotalAmount: number | undefined;
+  if (installments.total && installments.total > 1) {
+    const curParcel = installments.current ?? 1;
+    if (installments.amountIsPerInstallment) {
+      txAmount = Number(amount.toFixed(2));
+      installmentTotalAmount = Number((txAmount * installments.total).toFixed(2));
+    } else {
+      installmentTotalAmount = Number(amount.toFixed(2));
+      txAmount = computeInstallmentParcelAmount(installmentTotalAmount, installments.total, curParcel);
+    }
   }
 
   // Pick best matching account: cardLast4 -> rule default -> account in same currency -> first account
@@ -479,10 +518,13 @@ export async function ingestNotification(
   const tx: Transaction = {
     id: txId,
     type: txType,
-    amount,
+    amount: txAmount,
     currency,
     merchant: merchant || `${payload.appName} — Compra`,
-    description: `Capturado de ${payload.appName}: "${payload.text.slice(0, 90)}"`,
+    description:
+      installmentTotalAmount && installments.total
+        ? `Parcela ${installments.current ?? 1}/${installments.total} (total ${installmentTotalAmount.toFixed(2)} ${currency}) · ${payload.appName}`
+        : `Capturado de ${payload.appName}: "${payload.text.slice(0, 90)}"`,
     date: nowDate,
     time: nowTime,
     category,
@@ -492,11 +534,13 @@ export async function ingestNotification(
     rawNotificationId: rawId,
     installmentCurrent: installments.current,
     installmentTotal: installments.total,
+    installmentTotalAmount,
     createdAt: receivedAt,
   };
 
   const raw: RawNotification = {
     id: rawId,
+    nativeEventId: payload.eventId,
     packageName: payload.packageName,
     appName: payload.appName,
     title: payload.title,
@@ -504,7 +548,7 @@ export async function ingestNotification(
     receivedAt,
     status: 'parsed',
     parserUsed,
-    parsedAmount: amount,
+    parsedAmount: txAmount,
     parsedCurrency: currency,
     parsedMerchant: tx.merchant,
     transactionId: txId,
@@ -517,9 +561,9 @@ export async function ingestNotification(
     await db.transactions.put(tx);
     const acc = await db.accounts.get(accountId);
     if (acc) {
-      // Convert amount into the account's native currency when updating balance
+      // Convert this month's actual charge (parcel amount on installments) into account's native currency
       const amountInAccCurrency = convertCurrency(
-        amount!,
+        txAmount,
         currency,
         acc.currency ?? settings.primaryCurrency,
         settings.exchangeRatesToEur,

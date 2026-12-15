@@ -154,6 +154,7 @@ export async function saveReceiptWithItems(params: {
     purchaseDate: params.draft.purchaseDate,
   }));
 
+  let existingTransaction: Transaction | undefined;
   let transaction: Transaction;
 
   if (params.reconcileWithTransactionId) {
@@ -161,6 +162,7 @@ export async function saveReceiptWithItems(params: {
     if (!existing) {
       throw new Error('Transação selecionada para reconciliação não encontrada.');
     }
+    existingTransaction = existing;
     transaction = {
       ...existing,
       merchant: params.draft.storeName || existing.merchant,
@@ -224,7 +226,32 @@ export async function saveReceiptWithItems(params: {
       }
       await db.transactions.put(transaction);
 
-      if (!params.reconcileWithTransactionId) {
+      if (existingTransaction) {
+        // Atomically reconcile any difference in amount or currency on the linked account's balance
+        const acc = await db.accounts.get(existingTransaction.accountId);
+        if (acc) {
+          const accCur = acc.currency ?? settings.primaryCurrency;
+          const oldInAccCur = convertCurrency(
+            existingTransaction.amount,
+            existingTransaction.currency ?? settings.primaryCurrency,
+            accCur,
+            settings.exchangeRatesToEur,
+          );
+          const newInAccCur = convertCurrency(
+            params.draft.total,
+            currency,
+            accCur,
+            settings.exchangeRatesToEur,
+          );
+          const diff = newInAccCur - oldInAccCur;
+          if (Math.abs(diff) >= 0.005) {
+            const delta = acc.type === 'credit_card' ? diff : -diff;
+            await db.accounts.update(acc.id, {
+              balance: Number((acc.balance + delta).toFixed(2)),
+            });
+          }
+        }
+      } else {
         const acc = await db.accounts.get(params.accountId);
         if (acc) {
           const amountInAccCurrency = convertCurrency(

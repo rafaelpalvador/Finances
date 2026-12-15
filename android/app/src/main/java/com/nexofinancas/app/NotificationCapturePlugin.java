@@ -89,33 +89,44 @@ public class NotificationCapturePlugin extends Plugin {
             PurchaseNotificationListener.PREFS_NAME,
             Context.MODE_PRIVATE
         );
-        prefs.edit().putStringSet(PurchaseNotificationListener.KEY_ALLOWED_PACKAGES, set).apply();
+        prefs
+            .edit()
+            .putStringSet(PurchaseNotificationListener.KEY_ALLOWED_PACKAGES, set)
+            .putBoolean(PurchaseNotificationListener.KEY_ALLOWLIST_CONFIGURED, true)
+            .apply();
         call.resolve();
     }
 
     @PluginMethod
     public void getPendingNotifications(PluginCall call) {
-        SharedPreferences prefs = getContext().getSharedPreferences(
-            PurchaseNotificationListener.PREFS_NAME,
-            Context.MODE_PRIVATE
-        );
-        String rawQueue = prefs.getString(PurchaseNotificationListener.KEY_PENDING_QUEUE, "[]");
+        JSONArray arr = PurchaseNotificationListener.peekPendingNotifications(getContext());
         JSArray out = new JSArray();
         try {
-            JSONArray arr = new JSONArray(rawQueue);
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject item = arr.optJSONObject(i);
                 if (item != null) {
                     out.put(JSObject.fromJSONObject(item));
                 }
             }
-            // Limpa a fila após entrega ao IndexedDB do app
-            prefs.edit().putString(PurchaseNotificationListener.KEY_PENDING_QUEUE, "[]").apply();
         } catch (Exception ignored) {
         }
         JSObject ret = new JSObject();
         ret.put("notifications", out);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void ackNotifications(PluginCall call) {
+        JSArray idsArr = call.getArray("ids");
+        Set<String> ids = new HashSet<>();
+        if (idsArr != null) {
+            for (int i = 0; i < idsArr.length(); i++) {
+                String id = idsArr.optString(i, "");
+                if (!id.isEmpty()) ids.add(id);
+            }
+        }
+        PurchaseNotificationListener.ackPendingNotifications(getContext(), ids);
+        call.resolve();
     }
 
     private boolean isNotificationServiceEnabled() {

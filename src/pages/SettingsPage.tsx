@@ -26,8 +26,8 @@ import {
   SUPPORTED_CURRENCIES,
   type CurrencyCode,
 } from '../services/currencyService';
-import type { AccountType } from '../types/finance';
-import { uid } from '../utils/format';
+import type { Account, AccountType } from '../types/finance';
+import { sanitizeCsvCell, uid } from '../utils/format';
 
 interface SettingsPageProps {
   onNotify: (msg: string) => void;
@@ -48,6 +48,15 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   const [autoApprove, setAutoApprove] = useState(false);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [refreshingRates, setRefreshingRates] = useState(false);
+
+  // Safe account deletion with link migration state
+  const [pendingDeleteAccount, setPendingDeleteAccount] = useState<{
+    account: Account;
+    txCount: number;
+    subCount: number;
+    ruleCount: number;
+    targetAccountId: string;
+  } | null>(null);
 
   // Add new account/card state
   const [showAddAccount, setShowAddAccount] = useState(false);
@@ -141,6 +150,63 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
     onNotify(`"${name}" zerado para ${formatMoney(0, currency)}.`);
   }
 
+  async function handleRequestDeleteAccount(acc: Account) {
+    if (accounts.length <= 1) {
+      onNotify('Você precisa manter pelo menos 1 conta cadastrada.');
+      return;
+    }
+    const [txCount, subCount, ruleCount] = await Promise.all([
+      db.transactions.where('accountId').equals(acc.id).count(),
+      db.subscriptions.filter((s) => s.accountId === acc.id).count(),
+      db.notificationRules.filter((r) => r.defaultAccountId === acc.id).count(),
+    ]);
+
+    if (txCount === 0 && subCount === 0 && ruleCount === 0) {
+      await db.accounts.delete(acc.id);
+      onNotify(`Conta "${acc.name}" removida.`);
+      return;
+    }
+
+    const fallback = accounts.find((a) => a.id !== acc.id)!;
+    setPendingDeleteAccount({
+      account: acc,
+      txCount,
+      subCount,
+      ruleCount,
+      targetAccountId: fallback.id,
+    });
+  }
+
+  async function handleConfirmMigrateAndDelete() {
+    if (!pendingDeleteAccount) return;
+    const { account, targetAccountId } = pendingDeleteAccount;
+    const targetAcc = accounts.find((a) => a.id === targetAccountId);
+    if (!targetAcc) return;
+
+    await db.transaction(
+      'rw',
+      [db.accounts, db.transactions, db.subscriptions, db.notificationRules],
+      async () => {
+        await db.transactions
+          .where('accountId')
+          .equals(account.id)
+          .modify({ accountId: targetAccountId });
+        await db.subscriptions
+          .filter((s) => s.accountId === account.id)
+          .modify({ accountId: targetAccountId });
+        await db.notificationRules
+          .filter((r) => r.defaultAccountId === account.id)
+          .modify({ defaultAccountId: targetAccountId });
+        await db.accounts.delete(account.id);
+      },
+    );
+
+    setPendingDeleteAccount(null);
+    onNotify(
+      `Vínculos transferidos para "${targetAcc.name}" e conta "${account.name}" removida com segurança.`,
+    );
+  }
+
   async function handleZeroOnlyBalances() {
     await resetAllAccountBalances();
     onNotify('Saldos e faturas de todas as contas/cartões foram zerados.');
@@ -166,11 +232,17 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
   async function handleExportCsv() {
     const txs = await db.transactions.orderBy('date').reverse().toArray();
     const header = 'Data,Estabelecimento,Tipo,Categoria,Valor,Moeda,Origem,Status';
-    const rows = txs.map(
-      (t) =>
-        `${t.date},"${t.merchant.replace(/"/g, '""')}",${t.type},"${t.category}",${t.amount.toFixed(
-          2,
-        )},${t.currency ?? primaryCurrency},${t.origin},${t.status}`,
+    const rows = txs.map((t) =>
+      [
+        sanitizeCsvCell(t.date),
+        sanitizeCsvCell(t.merchant),
+        sanitizeCsvCell(t.type),
+        sanitizeCsvCell(t.category),
+        t.amount.toFixed(2),
+        sanitizeCsvCell(t.currency ?? primaryCurrency),
+        sanitizeCsvCell(t.origin),
+        sanitizeCsvCell(t.status),
+      ].join(','),
     );
     const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -179,7 +251,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
     a.download = `nexo-financas-extrato-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    onNotify('Extrato CSV exportado.');
+    onNotify('Extrato CSV seguro exportado.');
   }
 
   async function handleImportJson(e: React.ChangeEvent<HTMLInputElement>) {
@@ -460,10 +532,7 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
                       type="button"
                       className="btn-icon"
                       title="Excluir conta/cartão"
-                      onClick={() => {
-                        void db.accounts.delete(acc.id);
-                        onNotify(`Conta "${acc.name}" removida.`);
-                      }}
+                      onClick={() => void handleRequestDeleteAccount(acc)}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -473,6 +542,64 @@ export function SettingsPage({ onNotify }: SettingsPageProps) {
             );
           })}
         </div>
+
+        {pendingDeleteAccount && (
+          <div
+            className="surface-tight stack-sm"
+            style={{
+              background: 'var(--expense-soft)',
+              borderColor: 'var(--expense)',
+              marginTop: 8,
+            }}
+          >
+            <div style={{ fontSize: 13 }}>
+              <strong style={{ color: 'var(--expense)' }}>
+                A conta "{pendingDeleteAccount.account.name}" possui vínculos ativos:
+              </strong>{' '}
+              {pendingDeleteAccount.txCount} lançamento(s), {pendingDeleteAccount.subCount}{' '}
+              assinatura(s) e {pendingDeleteAccount.ruleCount} regra(s) de notificação. Escolha
+              para qual conta transferir esses vínculos antes de excluir:
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                className="select"
+                style={{ flex: '1 1 200px' }}
+                value={pendingDeleteAccount.targetAccountId}
+                onChange={(e) =>
+                  setPendingDeleteAccount({
+                    ...pendingDeleteAccount,
+                    targetAccountId: e.target.value,
+                  })
+                }
+                aria-label="Conta de destino para migração"
+              >
+                {accounts
+                  .filter((a) => a.id !== pendingDeleteAccount.account.id)
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.currency})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setPendingDeleteAccount(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                id="btn-confirm-migrate-delete-account"
+                type="button"
+                className="btn btn-danger btn-sm"
+                style={{ background: 'var(--expense)', color: '#fff' }}
+                onClick={() => void handleConfirmMigrateAndDelete()}
+              >
+                Transferir & Excluir
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="grid-2">

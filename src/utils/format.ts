@@ -64,3 +64,15 @@ export function normalizeText(text: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/**
+ * Escapes CSV cells and neutralizes spreadsheet formula injection (CWE-1236)
+ * by prefixing values starting with =, +, -, @, tab, or CR with a single quote.
+ */
+export function sanitizeCsvCell(value: string | number | null | undefined): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const singleLine = raw.replace(/\r?\n/g, ' ');
+  const needsFormulaGuard = /^[=+\-@\t\r]/.test(singleLine.trimStart());
+  const guarded = needsFormulaGuard ? `'${singleLine}` : singleLine;
+  return `"${guarded.replace(/"/g, '""')}"`;
+}
